@@ -1,0 +1,417 @@
+"""Training load (TSS, CTL/ATL/TSB), nutrition targets, and trend helpers."""
+import json
+from datetime import date, timedelta
+
+from . import db
+
+KG_PER_LB = 0.45359237
+LB_PER_KG = 1 / KG_PER_LB
+M_PER_MI = 1609.344
+M_PER_YD = 0.9144
+ML_PER_OZ = 29.5735
+
+DAY_TYPES = ["rest", "easy", "moderate", "hard", "very_hard"]
+DAY_TYPE_LABELS = {"rest": "Rest / recovery", "easy": "Easy", "moderate": "Moderate", "hard": "Hard", "very_hard": "Very hard / long"}
+DEFAULT_GOALS = {  # stored per kg internally
+    "carbs_g_per_kg": {"rest": 4.0, "easy": 5.0, "moderate": 6.5, "hard": 8.0, "very_hard": 10.0},
+    "protein_g_per_kg": 2.0, "fat_min_g_per_kg": 0.8, "calorie_adjust_kcal": 0, "goal_weight_kg": None, "notes": "",
+}
+
+
+def goals() -> dict:
+    g = db.get_profile().get("nutrition_goals") or {}
+    out = {**DEFAULT_GOALS, **{k: v for k, v in g.items() if v is not None or k == "goal_weight_kg"}}
+    out["carbs_g_per_kg"] = {**DEFAULT_GOALS["carbs_g_per_kg"], **(g.get("carbs_g_per_kg") or {})}
+    return out
+
+
+def goals_per_lb(g: dict | None = None) -> dict:
+    g = g or goals()
+    r = lambda v: round(v * KG_PER_LB, 2)
+    return {"carbs_g_per_lb": {k: r(v) for k, v in g["carbs_g_per_kg"].items()}, "protein_g_per_lb": r(g["protein_g_per_kg"]),
+            "fat_min_g_per_lb": r(g["fat_min_g_per_kg"]), "calorie_adjust_kcal": g["calorie_adjust_kcal"],
+            "goal_weight_lb": round(g["goal_weight_kg"] * LB_PER_KG, 1) if g.get("goal_weight_kg") else None, "notes": g.get("notes") or ""}
+
+
+def save_goals_per_lb(lb: dict):
+    k = lambda v: round(float(v) * LB_PER_KG, 3)
+    cur = goals()
+    carbs = {d: k(v) for d, v in (lb.get("carbs_g_per_lb") or {}).items() if d in DAY_TYPES and v is not None}
+    new = {
+        "carbs_g_per_kg": {**cur["carbs_g_per_kg"], **carbs},
+        "protein_g_per_kg": k(lb["protein_g_per_lb"]) if lb.get("protein_g_per_lb") is not None else cur["protein_g_per_kg"],
+        "fat_min_g_per_kg": k(lb["fat_min_g_per_lb"]) if lb.get("fat_min_g_per_lb") is not None else cur["fat_min_g_per_kg"],
+        "calorie_adjust_kcal": int(lb["calorie_adjust_kcal"]) if lb.get("calorie_adjust_kcal") is not None else cur["calorie_adjust_kcal"],
+        "goal_weight_kg": round(float(lb["goal_weight_lb"]) * KG_PER_LB, 2) if lb.get("goal_weight_lb") else (None if "goal_weight_lb" in lb else cur.get("goal_weight_kg")),
+        "notes": lb.get("notes", cur.get("notes") or ""),
+    }
+    db.set_profile({"nutrition_goals": new})
+    return goals_per_lb()
+
+
+def reset_goals():
+    db.set_profile({"nutrition_goals": {}})
+
+
+SPORT_KCAL_PER_HR = {"swim": 550, "bike": 650, "run": 800, "brick": 720, "strength": 350, "other": 400}
+SPORT_DEFAULT_TSS_PER_HR = {"swim": 55, "bike": 60, "run": 70, "brick": 70, "strength": 40, "other": 40}
+
+# (label, Cronometer name prefix, unit, male RDA, female RDA)
+MICROS = [
+    ("Sodium", "sodium", "mg", None, None),
+    ("Potassium", "potassium", "mg", 3400, 2600),
+    ("Magnesium", "magnesium", "mg", 420, 320),
+    ("Calcium", "calcium", "mg", 1000, 1000),
+    ("Iron", "iron", "mg", 8, 18),
+    ("Zinc", "zinc", "mg", 11, 8),
+    ("Vitamin D", "vitamin d", "IU", 600, 600),
+    ("Vitamin B12", "b12", "µg", 2.4, 2.4),
+    ("Vitamin C", "vitamin c", "mg", 90, 75),
+    ("Folate", "folate", "µg", 400, 400),
+    ("Omega-3", "omega-3", "g", 1.6, 1.1),
+    ("Fiber", "fiber", "g", 38, 25),
+]
+
+
+def d2s(d: date) -> str:
+    return d.isoformat()
+
+
+def s2d(s: str) -> date:
+    return date.fromisoformat(s[:10])
+
+
+def estimate_tss(a: dict, p: dict) -> float:
+    hours = (a.get("duration_s") or 0) / 3600
+    if hours <= 0:
+        return 0.0
+    sport = a.get("sport")
+    intensity = None
+    power = a.get("np") or a.get("avg_power")
+    if sport == "bike" and power and p.get("ftp_w"):
+        intensity = power / float(p["ftp_w"])
+    elif sport == "swim" and a.get("distance_m") and p.get("css_sec_per_100m"):
+        pace = a["duration_s"] / (a["distance_m"] / 100)
+        intensity = float(p["css_sec_per_100m"]) / pace
+        return round(hours * min(intensity, 1.2) ** 3 * 100, 1)
+    elif a.get("avg_hr") and p.get("threshold_hr"):
+        intensity = a["avg_hr"] / float(p["threshold_hr"])
+    if intensity:
+        intensity = max(0.4, min(intensity, 1.2))
+        return round(hours * intensity ** 2 * 100, 1)
+    return round(hours * SPORT_DEFAULT_TSS_PER_HR.get(sport, 40), 1)
+
+
+THRESHOLD_KEYS = ("ftp_w", "threshold_hr", "css_sec_per_100m", "run_threshold_pace_sec_per_km")
+
+
+def recompute_tss() -> int:
+    """Re-score every activity with the current thresholds so all history is on the same scale."""
+    p = db.get_profile()
+    changed = 0
+    with db.db() as c:
+        for a in c.execute("SELECT * FROM activities").fetchall():
+            new = estimate_tss(dict(a), p)
+            if abs((a["tss"] or 0) - new) > 0.05:
+                c.execute("UPDATE activities SET tss=? WHERE id=?", (new, a["id"]))
+                changed += 1
+    return changed
+
+
+def daily_tss(start: str, end: str, include_plan: bool = True) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for r in db.rows("SELECT date, SUM(tss) t FROM activities WHERE date BETWEEN ? AND ? GROUP BY date", (start, end)):
+        out[r["date"]] = r["t"] or 0
+    if include_plan:
+        today = db.today()
+        for r in db.rows(
+            "SELECT date, SUM(target_tss) t FROM planned_workouts WHERE date BETWEEN ? AND ? AND date >= ? "
+            "AND status IN ('planned') GROUP BY date",
+            (start, end, today),
+        ):
+            if r["date"] > today or r["date"] not in out:
+                out[r["date"]] = out.get(r["date"], 0) + (r["t"] or 0)
+    return out
+
+
+def fitness_series(days_back: int = 120, days_forward: int = 21) -> list[dict]:
+    """CTL (42-day fitness), ATL (7-day fatigue), TSB (form). Future days use planned TSS."""
+    first = db.one("SELECT MIN(date) d FROM activities")
+    last_plan = db.one("SELECT MAX(date) d FROM planned_workouts WHERE status='planned'")
+    plan_end = s2d(last_plan["d"]) if last_plan and last_plan["d"] else date.today()
+    end = min(date.today() + timedelta(days=days_forward), max(plan_end, date.today()))
+    view_start = date.today() - timedelta(days=days_back)
+    start = min(view_start, s2d(first["d"])) if first and first["d"] else view_start
+    start = max(start, view_start - timedelta(days=180))
+    tss = daily_tss(d2s(start), d2s(end))
+    ctl = atl = 0.0
+    out = []
+    d = start
+    today = date.today()
+    while d <= end:
+        t = tss.get(d2s(d), 0)
+        tsb = ctl - atl  # form going into the day
+        ctl += (t - ctl) / 42
+        atl += (t - atl) / 7
+        if d >= view_start:
+            out.append({"date": d2s(d), "tss": round(t, 1), "ctl": round(ctl, 1), "atl": round(atl, 1),
+                        "tsb": round(tsb, 1), "projected": d > today})
+        d += timedelta(days=1)
+    return out
+
+
+SWIM_TYPES = ("lap_swimming", "open_water_swimming", "swimming")
+
+
+def adjusted_active(day: str, garmin_active: float) -> dict:
+    """Garmin's daily active calories, used as-is. Workouts sometimes reach Garmin before the watch's
+    daily totals do, so never report less active burn than the day's synced workouts."""
+    workouts_active = 0.0
+    for a in db.rows("SELECT calories, raw FROM activities WHERE date=?", (day,)):
+        raw = json.loads(a["raw"] or "{}")
+        workouts_active += max(0.0, (a["calories"] or 0) - (raw.get("bmrCalories") or 0))
+    active = max(garmin_active, workouts_active)
+    return {"active": active, "swim_added": active - garmin_active}
+
+
+def _burned_now(day: str, w: dict, active: float, full_day_resting: float) -> tuple[int, str | None]:
+    """Calories burned so far *right now*. Garmin's server copy of today stops at the watch's last upload,
+    so resting calories are projected from that point to the current time at Garmin's own resting rate."""
+    from datetime import datetime
+
+    raw = json.loads(w.get("raw") or "{}") if "raw" in w else {}
+    if not raw:
+        r = db.one("SELECT raw FROM wellness WHERE date=?", (day,))
+        raw = json.loads((r or {}).get("raw") or "{}")
+    summ = raw.get("summary") or {}
+    chron = summ.get("wellnessChronology") or {}
+    cal = summ.get("calories") or {}
+    now = datetime.now()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        start = datetime.fromisoformat(chron["startTimestampLocal"][:19])
+        end = datetime.fromisoformat(chron["endTimestampLocal"][:19])
+        rate = float(cal["burnedResting"]) / max(0.5, (end - start).total_seconds() / 3600)
+    except (KeyError, TypeError, ValueError):
+        end, rate = None, full_day_resting / 24
+    # Show exactly what Garmin reports (no projection), plus when Garmin's data is from.
+    return round(float(cal.get("burnedTotal") or w.get("total_kcal") or 0)), (end.strftime("%Y-%m-%dT%H:%M") if end else None)
+
+
+def current_weight(p: dict) -> float:
+    """Most recent of: a Garmin weigh-in, or the weight typed in Settings (whichever is newer)."""
+    r = db.one("SELECT date, weight_kg FROM wellness WHERE weight_kg IS NOT NULL ORDER BY date DESC LIMIT 1")
+    if r and not (p.get("weight_set_at") and p["weight_set_at"] >= r["date"] and p.get("weight_kg")):
+        return float(r["weight_kg"])
+    return float(p.get("weight_kg") or 75)
+
+
+def bmr(p: dict, kg: float) -> float:
+    s = 5 if (p.get("sex") or "male").lower().startswith("m") else -161
+    return 10 * kg + 6.25 * float(p.get("height_cm") or 178) - 5 * float(p.get("age") or 30) + s
+
+
+def day_training(day: str) -> dict:
+    """Training for a day: actual if it happened, else planned."""
+    acts = db.rows("SELECT sport, duration_s, tss, calories FROM activities WHERE date=?", (day,))
+    plan = db.rows("SELECT sport, duration_min, target_tss, title, intensity FROM planned_workouts WHERE date=? AND status!='skipped'", (day,))
+    if acts:
+        return {
+            "source": "actual",
+            "minutes": sum((a["duration_s"] or 0) for a in acts) / 60,
+            "tss": sum(a["tss"] or 0 for a in acts),
+            "kcal": sum(a["calories"] or 0 for a in acts) or None,
+            "sessions": [{"sport": a["sport"], "minutes": (a["duration_s"] or 0) / 60} for a in acts],
+            "longest_min": max((a["duration_s"] or 0) / 60 for a in acts),
+        }
+    return {
+        "source": "planned",
+        "minutes": sum(w["duration_min"] or 0 for w in plan),
+        "tss": sum(w["target_tss"] or 0 for w in plan),
+        "kcal": sum((w["duration_min"] or 0) / 60 * SPORT_KCAL_PER_HR.get(w["sport"], 400) for w in plan) or 0,
+        "sessions": [{"sport": w["sport"], "minutes": w["duration_min"] or 0} for w in plan],
+        "longest_min": max([w["duration_min"] or 0 for w in plan] or [0]),
+    }
+
+
+def nutrition_targets(day: str) -> dict:
+    p = db.get_profile()
+    g = goals()
+    kg = current_weight(p)
+    tr = day_training(day)
+    tss, minutes = tr["tss"], tr["minutes"]
+    if minutes < 20:
+        key = "rest"
+    elif tss < 60:
+        key = "easy"
+    elif tss < 120:
+        key = "moderate"
+    elif tss < 200:
+        key = "hard"
+    else:
+        key = "very_hard"
+    cpk = g["carbs_g_per_kg"][key]
+    carbs = cpk * kg
+    protein = g["protein_g_per_kg"] * kg
+    base_bmr, bmr_src = bmr(p, kg), "formula"
+    rest = db.one("SELECT total_kcal - active_kcal AS r FROM wellness WHERE date < ? AND total_kcal IS NOT NULL AND active_kcal IS NOT NULL "
+                  "ORDER BY date DESC LIMIT 1", (day,))
+    if rest and rest["r"] and 1000 <= rest["r"] <= 3500:  # Garmin's own resting burn from the last full day
+        base_bmr, bmr_src = float(rest["r"]), "garmin"
+    w = db.one("SELECT active_kcal, total_kcal FROM wellness WHERE date=?", (day,))
+    garmin_active = w["active_kcal"] if w and w["active_kcal"] is not None else None
+    if garmin_active is not None:
+        adj = adjusted_active(day, garmin_active)
+        # Garmin's active calories already include workouts done so far; add only sessions still to come.
+        remaining = 0.0
+        if day >= db.today():
+            for pw in db.rows("SELECT sport, duration_min FROM planned_workouts WHERE date=? AND status='planned' AND sport!='rest'", (day,)):
+                # active (above-resting) burn only: resting is already counted for the whole day
+                remaining += (pw["duration_min"] or 0) / 60 * max(0, SPORT_KCAL_PER_HR.get(pw["sport"], 400) - base_bmr / 24)
+        maintenance = base_bmr + adj["active"] + remaining
+        live = day == db.today()
+        burned_now, data_through = None, None
+        if live and w["total_kcal"]:
+            burned_now, data_through = _burned_now(day, w, adj["active"], base_bmr)
+        kcal_source = {"method": "garmin", "bmr": round(base_bmr), "bmr_source": bmr_src, "active": round(adj["active"]),
+                       "garmin_active": round(garmin_active), "swim_added": round(adj["swim_added"]), "planned_remaining": round(remaining),
+                       "live": live, "data_through": data_through, "garmin_total_so_far": burned_now}
+    else:
+        maintenance = base_bmr * 1.35 + (tr["kcal"] or 0)
+        kcal_source = {"method": "estimate", "bmr": round(base_bmr), "bmr_source": bmr_src, "daily_activity": round(base_bmr * 0.35), "training": round(tr["kcal"] or 0)}
+    kcal_source["adjust"] = g["calorie_adjust_kcal"] or 0
+    kcal = maintenance + (g["calorie_adjust_kcal"] or 0)
+    fat = max(g["fat_min_g_per_kg"] * kg, (kcal - 4 * (carbs + protein)) / 9)
+    kcal = 4 * (carbs + protein) + 9 * fat
+    sodium = 2300 + 600 * (minutes / 60)
+    fluid_l = 2.7 + 0.7 * (minutes / 60)
+    fueling = []
+    if tr["longest_min"] >= 150:
+        fueling.append("Long session: 75-90 g carbs/hour (glucose + fructose), 500-800 mg sodium/hour, 16-24 oz fluid/hour.")
+    elif tr["longest_min"] >= 75:
+        fueling.append("Session over 75 min: 40-60 g carbs/hour plus electrolytes.")
+    if tss >= 120:
+        fueling.append("Pre-session meal with 0.5-1.8 g/lb carbs 2-4 h before; 20-40 g protein + 0.5 g/lb carbs within an hour after.")
+    if minutes < 20:
+        fueling.append("Rest day: keep protein high, carbs moderate, prioritise vegetables and micronutrients.")
+    if g["calorie_adjust_kcal"]:
+        fueling.append(f"Custom calorie adjustment: {g['calorie_adjust_kcal']:+d} kcal/day.")
+    return {
+        "date": day, "day_type": DAY_TYPE_LABELS[key], "day_type_key": key, "training": tr,
+        "weight_kg": round(kg, 1), "weight_lb": round(kg * LB_PER_KG, 1),
+        "kcal": round(kcal), "carbs_g": round(carbs), "protein_g": round(protein), "fat_g": round(fat),
+        "carbs_g_per_kg": cpk, "carbs_g_per_lb": round(cpk * KG_PER_LB, 2), "sodium_mg": int(round(sodium, -1)),
+        "fluid_l": round(fluid_l, 1), "fluid_oz": int(round(fluid_l * 1000 / ML_PER_OZ, -1)), "fueling": fueling,
+        "custom_goals": bool(db.get_profile().get("nutrition_goals")), "kcal_source": kcal_source,
+    }
+
+
+def micro_status(day_from: str, day_to: str) -> list[dict]:
+    p = db.get_profile()
+    female = not (p.get("sex") or "male").lower().startswith("m")
+    days = db.rows("SELECT date, nutrients FROM daily_nutrition WHERE date BETWEEN ? AND ?", (day_from, day_to))
+    if not days:
+        return []
+    totals: dict[str, float] = {}
+    for d in days:
+        for k, v in json.loads(d["nutrients"] or "{}").items():
+            totals[k] = totals.get(k, 0) + v
+    n = len(days)
+    out = []
+    for label, prefix, unit, m, f in MICROS:
+        key = next((k for k in totals if k.lower().startswith(prefix)), None)
+        avg = totals[key] / n if key else None
+        target = f if female else m
+        if label == "Sodium":
+            target = nutrition_targets(day_to)["sodium_mg"]
+        out.append({"name": label, "unit": (key.split("(")[-1].rstrip(")") if key else unit), "avg": round(avg, 1) if avg is not None else None,
+                    "target": target, "pct": round(100 * avg / target) if (avg is not None and target) else None})
+    return out
+
+
+def match_plan_to_activities(start: str, end: str):
+    """Mark planned workouts completed when a matching activity exists; past unmatched ones as missed."""
+    today = db.today()
+    with db.db() as c:
+        used = {r[0] for r in c.execute("SELECT activity_id FROM planned_workouts WHERE activity_id IS NOT NULL")}
+        for w in c.execute("SELECT * FROM planned_workouts WHERE date BETWEEN ? AND ? AND status IN ('planned','missed') AND sport!='rest'", (start, end)).fetchall():
+            sports = {"brick": ("bike", "run", "brick")}.get(w["sport"], (w["sport"],))
+            act = None
+            for a in c.execute("SELECT id, sport FROM activities WHERE date=? ORDER BY duration_s DESC", (w["date"],)).fetchall():
+                if a["id"] not in used and a["sport"] in sports:
+                    act = a
+                    break
+            if act:
+                used.add(act["id"])
+                c.execute("UPDATE planned_workouts SET status='completed', activity_id=? WHERE id=?", (act["id"], w["id"]))
+            elif w["date"] < today:
+                c.execute("UPDATE planned_workouts SET status='missed' WHERE id=?", (w["id"],))
+
+
+def weekly_volume(weeks: int = 16) -> list[dict]:
+    start = date.today() - timedelta(days=date.today().weekday()) - timedelta(weeks=weeks - 1)
+    rs = db.rows("SELECT date, sport, duration_s, distance_m, tss FROM activities WHERE date >= ?", (d2s(start),))
+    out = {}
+    for i in range(weeks):
+        wk = d2s(start + timedelta(weeks=i))
+        out[wk] = {"week": wk, "swim": 0, "bike": 0, "run": 0, "strength": 0, "other": 0, "tss": 0,
+                   "swim_km": 0, "bike_km": 0, "run_km": 0, "strength_sessions": 0}
+    for r in rs:
+        d = s2d(r["date"])
+        wk = d2s(d - timedelta(days=d.weekday()))
+        if wk not in out:
+            continue
+        sp = r["sport"] if r["sport"] in ("swim", "bike", "run", "strength") else ("bike" if r["sport"] == "brick" else "other")
+        out[wk][sp] += (r["duration_s"] or 0) / 3600
+        out[wk]["tss"] += r["tss"] or 0
+        if sp == "strength":
+            out[wk]["strength_sessions"] += 1
+        if sp in ("swim", "bike", "run"):
+            out[wk][f"{sp}_km"] += (r["distance_m"] or 0) / 1000  # exact; round only for display
+    for r in db.rows("SELECT date, vo2max_run, vo2max_bike FROM wellness WHERE date >= ? AND (vo2max_run IS NOT NULL OR vo2max_bike IS NOT NULL) ORDER BY date", (d2s(start),)):
+        d = s2d(r["date"])
+        wk = d2s(d - timedelta(days=d.weekday()))
+        if wk in out:  # latest value of the week wins (rows are in date order)
+            if r["vo2max_run"]:
+                out[wk]["vo2max_run"] = r["vo2max_run"]
+            if r["vo2max_bike"]:
+                out[wk]["vo2max_bike"] = r["vo2max_bike"]
+    for v in out.values():
+        for k in ("swim", "bike", "run", "strength", "other", "tss"):
+            v[k] = round(v[k], 2)
+        for k in ("swim_km", "bike_km", "run_km"):
+            v[k] = round(v[k], 4)
+    return list(out.values())
+
+
+def compliance(days: int = 28) -> dict:
+    start = d2s(date.today() - timedelta(days=days))
+    rs = db.rows("SELECT status, COUNT(*) n FROM planned_workouts WHERE date BETWEEN ? AND ? AND date < ? AND sport!='rest' GROUP BY status",
+                 (start, db.today(), db.today()))
+    c = {r["status"]: r["n"] for r in rs}
+    done, total = c.get("completed", 0), sum(v for k, v in c.items() if k != "planned") or 0
+    return {"completed": done, "missed": c.get("missed", 0), "skipped": c.get("skipped", 0),
+            "pct": round(100 * done / total) if total else None}
+
+
+def baseline(field: str, day: str, n: int = 28) -> float | None:
+    start = d2s(s2d(day) - timedelta(days=n))
+    r = db.one(f"SELECT AVG({field}) v FROM wellness WHERE date BETWEEN ? AND ? AND {field} IS NOT NULL", (start, day))
+    return round(r["v"], 1) if r and r["v"] is not None else None
+
+
+def recovery_flags(day: str) -> list[str]:
+    """Simple rule-based warnings used by both the rules engine and Claude's context."""
+    w = db.one("SELECT * FROM wellness WHERE date=?", (day,)) or {}
+    flags = []
+    hrv_b, rhr_b = baseline("hrv", day), baseline("resting_hr", day)
+    if w.get("hrv") and hrv_b and w["hrv"] < 0.9 * hrv_b:
+        flags.append(f"HRV {w['hrv']:.0f} ms is >10% below your 4-week average ({hrv_b:.0f}).")
+    if w.get("resting_hr") and rhr_b and w["resting_hr"] > rhr_b + 5:
+        flags.append(f"Resting HR {w['resting_hr']:.0f} is 5+ bpm above baseline ({rhr_b:.0f}).")
+    if w.get("sleep_hours") and w["sleep_hours"] < 6.5:
+        flags.append(f"Only {w['sleep_hours']:.1f} h sleep.")
+    series = fitness_series(days_back=1, days_forward=0)
+    if series and series[-1]["tsb"] < -30:
+        flags.append(f"Form (TSB) is {series[-1]['tsb']:.0f}: high accumulated fatigue.")
+    return flags

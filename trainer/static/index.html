@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Training Optimization</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ffffff'/%3E%3Cstop offset='1' stop-color='%239a9a9a'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cpath d='M7 20c3 0 3-3 6-3s3 3 6 3 3-3 6-3' stroke='black' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3Cpath d='M9 13l5-5 4 4 5-5' stroke='black' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+</head>
+<body>
+<div class="ambient" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></div>
+
+<aside class="sidebar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">
+      <svg viewBox="0 0 32 32"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#9a9a9a"/></linearGradient></defs>
+        <rect width="32" height="32" rx="9" fill="url(#lg)"/><path d="M7 20c3 0 3-3 6-3s3 3 6 3 3-3 6-3" stroke="#000" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        <path d="M9 13l5-5 4 4 5-5" stroke="#000" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </span>
+    <span class="brand-text">Training<br><b>Optimization</b></span>
+  </div>
+  <nav id="tabs">
+    <button data-tab="today" class="active"><i data-icon="sun"></i><span>Today</span></button>
+    <button data-tab="plan"><i data-icon="calendar"></i><span>Plan</span></button>
+    <button data-tab="trends"><i data-icon="chart"></i><span>Trends</span></button>
+    <button data-tab="nutrition"><i data-icon="leaf"></i><span>Nutrition</span></button>
+    <button data-tab="coach"><i data-icon="chat"></i><span>Coach</span></button>
+    <button data-tab="settings"><i data-icon="gear"></i><span>Settings</span></button>
+  </nav>
+  <div class="side-foot" id="side-foot"></div>
+</aside>
+
+<div class="shell">
+<header class="topbar">
+  <div class="mobile-brand"><span class="logo sm"></span><span>Training <b>Optimization</b></span></div>
+  <div>
+    <div class="eyebrow" id="today-date"></div>
+    <h1 id="page-title">Today</h1>
+  </div>
+  <div class="top-right" id="top-right"></div>
+</header>
+<div id="banner" class="banner" hidden></div>
+
+<main>
+<!-- TODAY -->
+<section id="tab-today" class="tab active">
+  <div class="day-nav">
+    <button class="btn ghost sm" id="td-prev" aria-label="Previous day"><i data-icon="left"></i></button>
+    <span id="td-label" class="td-label"></span>
+    <button class="btn ghost sm" id="td-next" aria-label="Next day"><i data-icon="right"></i></button>
+    <button class="btn ghost sm" id="td-today" hidden>Back to today</button>
+  </div>
+  <div class="hero glass">
+    <div class="hero-left">
+      <div class="eyebrow" id="hero-greeting"></div>
+      <div class="countdown-big"><span id="cd-days">–</span><small id="cd-label">days to race</small></div>
+      <div class="race-name" id="race-name"></div>
+      <div class="phase-track" id="phase-track"></div>
+    </div>
+    <div class="hero-right">
+      <div class="gauge-wrap" id="form-gauge"></div>
+      <div class="hero-stats" id="hero-stats"></div>
+    </div>
+  </div>
+
+  <div class="kpi-grid" id="kpis"></div>
+
+  <div class="grid-2">
+    <div class="glass card report-card">
+      <div class="card-head"><h2><i data-icon="sunrise"></i> Morning brief</h2>
+        <div class="btn-row"><button class="btn ghost sm" data-report="morning">Write</button><button class="btn ghost sm" data-report="morning" data-send="1">Write &amp; push</button></div></div>
+      <div id="morning" class="report"></div>
+    </div>
+    <div class="glass card report-card">
+      <div class="card-head"><h2><i data-icon="flag"></i> Day summary</h2>
+        <div class="btn-row"><button class="btn ghost sm" data-report="evening">Write</button><button class="btn ghost sm" data-report="evening" data-send="1">Write &amp; push</button></div></div>
+      <div id="evening" class="report"></div>
+    </div>
+  </div>
+
+
+  <div class="grid-2">
+    <div class="glass card">
+      <div class="card-head"><h2>Today's training</h2><span class="chip" id="today-load"></span></div>
+      <div id="today-flags"></div>
+      <div id="today-workouts" class="workout-list"></div>
+      <div id="today-acts"></div>
+    </div>
+    <div class="glass card">
+      <div class="card-head"><h2>Fuel</h2><span class="chip accent" id="daytype"></span></div>
+      <div class="rings" id="macro-rings"></div>
+      <div id="fuel-extra"></div>
+    </div>
+  </div>
+
+</section>
+
+<!-- PLAN -->
+<section id="tab-plan" class="tab">
+  <div class="glass card">
+    <div class="card-head">
+      <h2>Schedule</h2>
+      <div class="btn-row">
+        <button class="btn ghost sm" id="plan-prev"><i data-icon="left"></i></button>
+        <button class="btn ghost sm" id="plan-today">This week</button>
+        <button class="btn ghost sm" id="plan-next"><i data-icon="right"></i></button>
+      </div>
+    </div>
+    <div id="plan-weeks"></div>
+  </div>
+  <div class="glass card">
+    <div class="card-head"><h2><i data-icon="spark"></i> Build or rebuild the plan</h2></div>
+    <p class="muted">The coach builds the next stretch from your profile, current fitness, recovery and your comments. Completed sessions are kept.</p>
+    <form id="plan-form" class="form-grid">
+      <label>Days<input type="number" name="days" value="14" min="1" max="42"></label>
+      <label>Starting<input type="date" name="start"></label>
+      <label class="full">Instructions (optional)<textarea name="instructions" rows="2" placeholder="e.g. travelling Thu–Sat with hotel gym only, or more swim focus this block"></textarea></label>
+      <div class="full"><button type="submit" class="btn primary"><i data-icon="spark"></i> Generate plan</button></div>
+    </form>
+    <div id="plan-result" class="reply"></div>
+  </div>
+</section>
+
+<!-- TRENDS -->
+<section id="tab-trends" class="tab">
+  <div class="segmented" id="trend-range">
+    <button data-v="42">6 wk</button><button data-v="90">3 mo</button><button data-v="120" class="on">4 mo</button><button data-v="180">6 mo</button><button data-v="365">1 yr</button>
+  </div>
+  <div class="glass card">
+    <div class="card-head"><h2>Fitness, fatigue &amp; form</h2><span class="muted small">TSS/day · dashed = projected from plan</span></div>
+    <div class="chart tall"><canvas id="c-fitness"></canvas></div>
+  </div>
+  <div class="glass card">
+    <div class="card-head"><h2>Weekly hours by sport</h2></div>
+    <div class="chart"><canvas id="c-weekly"></canvas></div>
+  </div>
+  <div class="grid-2">
+    <div class="glass card"><div class="card-head"><h2>HRV</h2><span class="muted small">ms · bold line = 7-day avg</span></div><div class="chart small"><canvas id="c-hrv"></canvas></div></div>
+    <div class="glass card"><div class="card-head"><h2>Resting heart rate</h2><span class="muted small">bpm</span></div><div class="chart small"><canvas id="c-rhr"></canvas></div></div>
+    <div class="glass card"><div class="card-head"><h2>Sleep</h2><span class="muted small">hours</span></div><div class="chart small"><canvas id="c-sleep"></canvas></div></div>
+    <div class="glass card"><div class="card-head"><h2>Weight</h2><span class="muted small">lb</span></div><div class="chart small"><canvas id="c-weight"></canvas></div></div>
+  </div>
+  <div class="glass card">
+    <div class="card-head"><h2>VO2 max</h2><span class="muted small">ml/kg/min · Garmin estimate</span></div>
+    <div class="chart small"><canvas id="c-vo2"></canvas></div>
+  </div>
+  <div class="glass card">
+    <div class="card-head"><h2>Weekly volume</h2></div>
+    <div class="table-wrap"><table id="weekly-table"></table></div>
+  </div>
+</section>
+
+<!-- NUTRITION -->
+<section id="tab-nutrition" class="tab">
+  <div class="glass card">
+    <div class="card-head">
+      <h2>Calories &amp; macros <span class="chip accent" id="intake-daytype"></span></h2>
+      <div class="btn-row">
+        <button class="btn ghost sm" id="day-prev" aria-label="Previous day"><i data-icon="left"></i></button>
+        <input type="date" id="food-day" class="date-input">
+        <button class="btn ghost sm" id="day-next" aria-label="Next day"><i data-icon="right"></i></button>
+        <button class="btn ghost sm" id="goals-open"><i data-icon="target"></i> Goals</button>
+      </div>
+    </div>
+    <div id="intake-bars" class="intake-bars"></div>
+  </div>
+
+  <details class="glass card expander" id="micros-box">
+    <summary><h2>All micronutrients</h2><span class="muted small" id="micros-summary"></span><i data-icon="right" class="chev"></i></summary>
+    <div id="micros" class="micros-body"></div>
+  </details>
+</section>
+
+<!-- COACH -->
+<section id="tab-coach" class="tab">
+  <div class="glass card chat-card">
+    <div id="thread" class="thread"></div>
+    <form class="composer" data-scope="coach">
+      <textarea rows="2" placeholder="Ask anything, or tell the coach what to change… (Enter to send, Shift+Enter for a new line)"></textarea>
+      <button type="submit" class="send" aria-label="Send"><i data-icon="send"></i></button>
+    </form>
+  </div>
+  <div class="glass card">
+    <div class="card-head"><h2>Past reports</h2></div>
+    <div id="reports"></div>
+  </div>
+</section>
+
+<!-- SETTINGS -->
+<section id="tab-settings" class="tab">
+  <div class="grid-2 settings">
+    <div class="glass card">
+      <div class="card-head"><h2>Athlete profile</h2></div>
+      <form id="profile-form" class="form-grid"></form>
+    </div>
+    <div>
+      <div class="glass card">
+        <div class="card-head"><h2>Connections</h2></div>
+        <div id="status"></div>
+        <div class="btn-row wrap" style="margin-top:14px">
+          <button class="btn ghost sm" id="sync-garmin">Sync Garmin</button>
+          <button class="btn ghost sm" id="test-push">Send test push</button>
+        </div>
+      </div>
+      <div class="glass card">
+        <div class="card-head">
+          <h2>Cronometer data</h2>
+          <div class="btn-row">
+            <button class="btn ghost sm" id="cron-scan">Check Downloads</button>
+            <button class="btn ghost sm" id="cron-auto">Sync now</button>
+          </div>
+        </div>
+        <label class="drop" id="drop">
+          <input type="file" id="csv-input" accept=".csv,.xls" multiple hidden>
+          <i data-icon="upload"></i>
+          <span>Drop Cronometer <b>Servings</b> / <b>Daily Nutrition</b> CSVs or a <b>MyNetDiary</b> .xls export here, or click to choose</span>
+        </label>
+        <div id="cron-result" class="reply"></div>
+      </div>
+      <div class="glass card">
+        <div class="card-head"><h2>Recent sync activity</h2></div>
+        <div class="table-wrap"><table id="sync-log"></table></div>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+</div>
+
+<dialog id="wdialog">
+  <form method="dialog" id="wform">
+    <div class="wd-head"><span id="wd-icon" class="sport-badge lg"></span><div><h2 id="wd-title"></h2><div id="wd-meta" class="muted small"></div></div></div>
+    <ul id="wd-bullets" class="wd-bullets"></ul>
+    <div class="btn-row wrap wd-actions">
+      <button type="button" class="btn ghost sm" data-status="completed"><i data-icon="check"></i> Done</button>
+      <button type="button" class="btn ghost sm" data-status="skipped">Skip</button>
+      <button type="button" class="btn ghost sm" data-status="planned">Reset</button>
+      <button value="close" class="btn ghost sm" style="margin-left:auto">Close</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="gdialog" class="wide">
+  <div class="dlg-head">
+    <h2><i data-icon="target"></i> Nutrition goals <span class="chip" id="goals-badge"></span></h2>
+    <div class="btn-row">
+      <button class="btn ghost sm" id="goals-edit">Edit</button>
+      <button class="btn ghost sm" id="goals-reset">Reset</button>
+      <button class="btn ghost sm" data-close>Close</button>
+    </div>
+  </div>
+  <div id="goals-view"></div>
+  <form id="goals-form" class="form-grid" hidden></form>
+  <div class="divider"></div>
+  <div class="eyebrow">Ask the coach to change them</div>
+  <form class="composer" data-scope="nutrition">
+    <textarea rows="2" placeholder="e.g. I want to get to 160 lb by race day, more protein, I'm vegetarian…"></textarea>
+    <button type="submit" class="send" aria-label="Send"><i data-icon="send"></i></button>
+  </form>
+  <div class="reply"></div>
+</dialog>
+
+<dialog id="adialog" class="wide">
+  <div class="dlg-head">
+    <div class="wd-head"><span id="ad-icon" class="sport-badge lg"></span><div><h2 id="ad-title"></h2><div id="ad-meta" class="muted small"></div></div></div>
+    <button class="btn ghost sm" data-close aria-label="Close">✕</button>
+  </div>
+  <div id="ad-body"></div>
+</dialog>
+
+<dialog id="mdialog" class="wide">
+  <div class="dlg-head">
+    <div><div class="eyebrow" id="md-eyebrow"></div><h2 id="md-title" class="md-title"></h2></div>
+    <div class="btn-row">
+      <div class="segmented compact" id="md-range">
+        <button data-v="30">30d</button><button data-v="90" class="on">90d</button><button data-v="180">6m</button><button data-v="365">1y</button>
+      </div>
+      <button class="btn ghost sm" data-close aria-label="Close">✕</button>
+    </div>
+  </div>
+  <div class="md-stats" id="md-stats"></div>
+  <div class="chart tall"><canvas id="c-detail"></canvas></div>
+  <div class="md-explain" id="md-explain"></div>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

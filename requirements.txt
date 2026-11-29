@@ -1,0 +1,11 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+anthropic>=2.0
+garminconnect>=0.3.20
+requests>=2.32
+beautifulsoup4>=4.12
+apscheduler>=3.10,<4
+python-dotenv>=1.0
+keyring>=25
+python-multipart>=0.0.9
+xlrd>=2.0
