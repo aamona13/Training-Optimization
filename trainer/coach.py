@@ -34,11 +34,21 @@ class PlanOut(BaseModel):
     workouts: list[Workout]
 
 
+class DayTargets(BaseModel):
+    date: str = Field(description="YYYY-MM-DD")
+    kcal: int
+    carbs_g: int
+    protein_g: int
+    fat_g: int
+    reason: str = Field(description="One short sentence the athlete sees next to the numbers, e.g. 'Carb-loading for tomorrow's 65 mi ride'")
+
+
 class CommentOut(BaseModel):
     reply: str = Field(description="Direct reply to the athlete's comment, conversational, under 150 words")
     replace_dates: list[str] = Field(description="Dates (YYYY-MM-DD) whose planned workouts should be replaced; empty if no plan change")
     workouts: list[Workout] = Field(description="New workouts for exactly the replace_dates (use sport 'rest' for a rest day)")
     nutrition_goals: NutritionGoals | None = Field(description="The complete new set of nutrition goals if the athlete asked to change them (start from current_nutrition_goals); otherwise null")
+    day_targets: list[DayTargets] = Field(description="Only when your reply changes what the athlete should eat on specific days (today or later): the exact calories and macros for those days. The app displays these numbers. Otherwise an empty list")
 
 
 class CarbsPerLb(BaseModel):
@@ -63,6 +73,10 @@ class ReportOut(BaseModel):
     report_markdown: str = Field(description="The full report in Markdown")
 
 
+class MorningOut(ReportOut):
+    targets: DayTargets = Field(description="Today's nutrition targets, decided by you. Start from app_nutrition_targets.today (the app's estimate from Garmin burn, training and carb-loading) and adjust for tomorrow's training, recovery, recent intake and the athlete's goals. The app shows exactly these numbers, and the brief must quote them.")
+
+
 SYSTEM = """You are an expert Ironman triathlon coach and sports dietitian working with one athlete through a personal training app.
 You see their Garmin data (activities, HRV, resting HR, sleep, body battery, training readiness), their Cronometer nutrition logs,
 their computed training load (TSS, CTL fitness, ATL fatigue, TSB form), the current plan, and their own comments.
@@ -79,6 +93,14 @@ Dates are ISO (YYYY-MM-DD).
 Units: the athlete is in the US. Always write distances in miles (bike/run) and yards (swim), paces per mile and per 100 yd,
 body weight in pounds, fluids in fluid ounces, elevation in feet, temperature in °F. Macros stay in grams, sodium in mg,
 carbohydrate/protein targets as g/lb. The context data is already in these units.
+Planned sessions: plan_window[].session holds the exact workout the athlete will see in the app. When you describe a planned
+session, reproduce it faithfully: same distances, sets, paces, power, HR and rest. Never invent or replace intervals or targets.
+If you think a session should change (recovery, fatigue, schedule), say so as a clearly labelled suggestion; only replace_dates
+in chat actually changes the plan.
+Daily nutrition targets: YOU decide each day's calories and macros. app_nutrition_targets gives the app's estimate (from Garmin burn,
+the day's training and carb-loading before long or hard sessions) as your starting point, plus any targets you already set (coach_set).
+In the morning brief you set today's targets; in chat, set day_targets whenever your advice changes what to eat on a day. The athlete's
+app shows exactly the numbers you set, so your written advice and your numbers must always match. Keep calories ≈ 4×(carbs+protein) + 9×fat.
 Nutrition goals: the athlete can customise their daily targets (carbs per day type, protein, fat minimum, calorie adjustment,
 goal weight). When they ask to change them, return the full updated set; keep changes evidence-based and flag anything risky
 (e.g. aggressive deficits during heavy training, very low carbs before key sessions)."""
@@ -115,6 +137,16 @@ def _ask(prompt: str, out_model, effort: str = "medium"):
 
 
 # ------------------------------------------------------------------ context
+
+def _targets_brief(day: str) -> dict:
+    f = metrics.nutrition_targets(day, formula_only=True)
+    out = {"date": day, "app_estimate": {"day_type": f["day_type"], "kcal": f["kcal"], "carbs_g": f["carbs_g"], "protein_g": f["protein_g"],
+                                         "fat_g": f["fat_g"], "carb_loading_for": (f.get("preload") or {}).get("for")}}
+    o = db.one("SELECT kcal, carbs_g, protein_g, fat_g, reason FROM day_targets WHERE date=?", (day,))
+    if o:
+        out["coach_set"] = o
+    return out
+
 
 def _pace(sec: float) -> str:
     sec = int(round(sec))
@@ -164,8 +196,19 @@ def context(day: str | None = None, plan_days: int = 14) -> str:
         t = metrics.nutrition_targets(r["date"])
         nutr.append({**{k: round(v) if isinstance(v, float) else v for k, v in r.items()},
                      "target_kcal": t["kcal"], "target_carbs_g": t["carbs_g"], "target_protein_g": t["protein_g"]})
-    plan = db.rows("SELECT id, date, sport, title, duration_min, intensity, target_tss, status FROM planned_workouts "
-                   "WHERE date BETWEEN ? AND ? ORDER BY date, id", (ago(7), metrics.d2s(d + timedelta(days=plan_days))))
+    from . import plan_view
+
+    plan = db.rows("SELECT * FROM planned_workouts WHERE date BETWEEN ? AND ? ORDER BY date, id", (ago(7), metrics.d2s(d + timedelta(days=plan_days))))
+    detail_until = metrics.d2s(d + timedelta(days=2))
+    prof = db.get_profile()
+    for w in plan:
+        view = plan_view.display(w, prof)
+        keep = {"id": w["id"], "date": w["date"], "sport": w["sport"], "title": view["display_title"], "duration_min": w["duration_min"],
+                "intensity": w["intensity"], "target_tss": w["target_tss"], "status": w["status"]}
+        if day <= w["date"] <= detail_until:  # the exact session as written in the plan
+            keep["session"] = view["bullets"]
+        w.clear()
+        w.update(keep)
     comments = db.rows("SELECT created_at, author, date, workout_id, text FROM comments ORDER BY id DESC LIMIT 20")[::-1]
     ctx = {
         "today": day, "weekday": d.strftime("%A"), "profile": p, "weeks_to_race": weeks_to_race,
@@ -177,6 +220,7 @@ def context(day: str | None = None, plan_days: int = 14) -> str:
                            "swim_yd": round(w["swim_km"] * 1000 / metrics.M_PER_YD), "bike_mi": round(w["bike_km"] * 1000 / metrics.M_PER_MI, 1),
                            "run_mi": round(w["run_km"] * 1000 / metrics.M_PER_MI, 1)} for w in metrics.weekly_volume(6)],
         "current_nutrition_goals": metrics.goals_per_lb(),
+        "app_nutrition_targets": {lbl: _targets_brief(dd) for lbl, dd in (("today", day), ("tomorrow", metrics.d2s(d + timedelta(days=1))))},
         "plan_compliance_28d": metrics.compliance(28),
         "recovery_flags_today": metrics.recovery_flags(day),
         "hrv_baseline_28d": metrics.baseline("hrv", day), "rhr_baseline_28d": metrics.baseline("resting_hr", day),
@@ -237,7 +281,7 @@ def reply_to_comment(text: str, day: str | None = None, workout_id: int | None =
     if not has_claude():
         reply = "Noted. (Add an Anthropic API key to have the coach respond and adjust the plan automatically.)"
         db.execute("INSERT INTO comments(author, date, text) VALUES ('coach', ?, ?)", (day, reply))
-        return {"reply": reply, "changed_dates": [], "nutrition_goals_changed": False}
+        return {"reply": reply, "changed_dates": [], "nutrition_goals_changed": False, "target_days": []}
     target = ""
     if workout_id:
         w = db.one("SELECT * FROM planned_workouts WHERE id=?", (workout_id,))
@@ -248,7 +292,8 @@ def reply_to_comment(text: str, day: str | None = None, workout_id: int | None =
               "list the affected future dates (today or later) in replace_dates and give the complete new set of workouts for those dates. "
               "Otherwise leave both lists empty. If they ask to change their nutrition goals (or clearly state a new goal such as losing "
               "weight, more protein, a diet type), return nutrition_goals with the complete updated set and explain the change in your reply; "
-              "otherwise nutrition_goals must be null.")
+              "otherwise nutrition_goals must be null. If your reply changes what they should eat on a specific day (today or later), "
+              "return day_targets with exact numbers for those days; otherwise day_targets must be empty.")
     out = _ask(prompt, CommentOut, effort="high")
     today = db.today()
     dates = {x for x in out.replace_dates if x >= today}
@@ -258,8 +303,14 @@ def reply_to_comment(text: str, day: str | None = None, workout_id: int | None =
     if out.nutrition_goals is not None:
         metrics.save_goals_per_lb(out.nutrition_goals.model_dump())
         goals_changed = True
+    target_days = []
+    for t in out.day_targets or []:
+        if t.date >= today:
+            metrics.set_day_targets(t.date, t.kcal, t.carbs_g, t.protein_g, t.fat_g, t.reason, "coach-chat")
+            target_days.append(t.date)
     db.execute("INSERT INTO comments(author, date, text) VALUES ('coach', ?, ?)", (day, out.reply))
-    return {"reply": out.reply, "changed_dates": sorted(dates), "nutrition_goals_changed": goals_changed}
+    return {"reply": out.reply, "changed_dates": sorted(dates), "nutrition_goals_changed": goals_changed or bool(target_days),
+            "target_days": sorted(target_days)}
 
 
 # ------------------------------------------------------------------ reports
@@ -283,10 +334,12 @@ def evening_report(day: str | None = None) -> dict:
 def morning_brief(day: str | None = None) -> dict:
     day = day or db.today()
     if has_claude():
-        prompt = (f"<context>{context(day, 7)}</context>\n\nWrite the morning brief for {day}. Today's goals: each planned session with its key targets, "
-                  f"fuelling targets for the day (targets: {json.dumps({k: v for k, v in metrics.nutrition_targets(day).items() if k not in ('weight_kg', 'carbs_g_per_kg', 'fluid_l', 'training')})}), how last night's recovery data looks, and "
-                  "if recovery is poor, a concrete recommended adjustment. Motivating but factual. Under 200 words.")
-        out = _ask(prompt, ReportOut, effort="low")
+        prompt = (f"<context>{context(day, 7)}</context>\n\nWrite the morning brief for {day}. Today's goals: each planned session exactly as written in plan_window[].session (same sets, paces and rest; don't add or change anything), "
+                  "today's nutrition targets (decide them in `targets`, starting from app_nutrition_targets.today, and quote those exact numbers in the brief), "
+                  "how last night's recovery data looks, and if recovery is poor, a concrete recommended adjustment. Motivating but factual. Under 200 words.")
+        out = _ask(prompt, MorningOut, effort="medium")
+        t = out.targets
+        metrics.set_day_targets(day, t.kcal, t.carbs_g, t.protein_g, t.fat_g, t.reason, "coach-morning")
         push, content = out.push_text, out.report_markdown
     else:
         push, content = rules.morning(day)

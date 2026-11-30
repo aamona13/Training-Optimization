@@ -464,3 +464,6 @@ dialog.wide { width: min(980px, calc(100vw - 32px)); max-height: calc(100vh - 48
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.kcal-breakdown.coach-set { border: 1px solid var(--glass-hi); }
+.link-btn { background: none; border: 0; padding: 0; margin-left: 6px; color: var(--ctl); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }

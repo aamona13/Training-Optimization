@@ -60,6 +60,11 @@ CREATE TABLE IF NOT EXISTS sync_log (
   source TEXT, status TEXT, message TEXT
 );
 
+CREATE TABLE IF NOT EXISTS day_targets (
+  date TEXT PRIMARY KEY, kcal REAL, carbs_g REAL, protein_g REAL, fat_g REAL, reason TEXT,
+  source TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS activity_insights (activity_id TEXT PRIMARY KEY, content TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 
 CREATE TABLE IF NOT EXISTS imported_files (hash TEXT PRIMARY KEY, path TEXT, at TEXT DEFAULT CURRENT_TIMESTAMP);

@@ -193,6 +193,12 @@ def nutrition(days: int = 30, day: str | None = None):
             "servings": servings, "targets": metrics.nutrition_targets(day), "day": day, "all_nutrients": all_nutrients}
 
 
+@app.delete("/api/nutrition/day-targets/{day}")
+def day_targets_clear(day: str):
+    metrics.clear_day_targets(day)
+    return {"ok": True}
+
+
 @app.get("/api/nutrition/goals")
 def goals_get():
     t = metrics.nutrition_targets(db.today())

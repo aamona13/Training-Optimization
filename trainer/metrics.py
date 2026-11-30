@@ -234,22 +234,81 @@ def day_training(day: str) -> dict:
     }
 
 
-def nutrition_targets(day: str) -> dict:
+def _day_key(tr: dict) -> str:
+    tss, minutes = tr["tss"], tr["minutes"]
+    if minutes < 20:
+        return "rest"
+    if tss < 60:
+        return "easy"
+    if tss < 120:
+        return "moderate"
+    if tss < 200:
+        return "hard"
+    return "very_hard"
+
+
+def _preload(day: str, p: dict) -> dict | None:
+    """Carb-load the day before a long or hard session (and before race day): the day before a
+    'very hard' / 2.5 h+ session eats at least at the 'hard' level; before a 'hard' one, at least 'moderate'."""
+    tomorrow = d2s(s2d(day) + timedelta(days=1))
+    if p.get("race_date") == tomorrow:
+        return {"key": "very_hard", "tomorrow": tomorrow, "why": "race day"}
+    tr = day_training(tomorrow)
+    tkey = _day_key(tr)
+    if tkey == "very_hard" or tr["longest_min"] >= 150:
+        need = "hard"
+    elif tkey == "hard":
+        need = "moderate"
+    else:
+        return None
+    from . import plan_view
+
+    ws = db.rows("SELECT * FROM planned_workouts WHERE date=? AND sport!='rest' ORDER BY duration_min DESC", (tomorrow,))
+    label = plan_view.display(ws[0], p)["display_title"] if ws else "a hard session"
+    return {"key": need, "tomorrow": tomorrow, "why": f"{label} ({round(tr['longest_min'])} min)" if ws else label}
+
+
+def set_day_targets(day: str, kcal, carbs_g, protein_g, fat_g, reason: str, source: str = "coach"):
+    """The coach's targets for one day. Calories are kept consistent with the macros."""
+    macro_kcal = 4 * (carbs_g + protein_g) + 9 * fat_g
+    if not kcal or abs(kcal - macro_kcal) > 0.08 * macro_kcal:
+        kcal = macro_kcal
+    db.execute("INSERT OR REPLACE INTO day_targets(date,kcal,carbs_g,protein_g,fat_g,reason,source) VALUES (?,?,?,?,?,?,?)",
+               (day, round(kcal), round(carbs_g), round(protein_g), round(fat_g), reason, source))
+
+
+def clear_day_targets(day: str):
+    db.execute("DELETE FROM day_targets WHERE date=?", (day,))
+
+
+def nutrition_targets(day: str, formula_only: bool = False) -> dict:
+    t = _formula_targets(day)
+    if formula_only:
+        return t
+    o = db.one("SELECT * FROM day_targets WHERE date=?", (day,))
+    if o:
+        t["formula"] = {k: t[k] for k in ("kcal", "carbs_g", "protein_g", "fat_g")}
+        t.update({"kcal": int(o["kcal"]), "carbs_g": int(o["carbs_g"]), "protein_g": int(o["protein_g"]), "fat_g": int(o["fat_g"])})
+        t["coach_set"] = {"reason": o["reason"], "at": o["created_at"], "source": o["source"]}
+        t["day_type"] = t["day_type"] + " · set by coach"
+        if t["weight_kg"]:
+            t["carbs_g_per_lb"] = round(t["carbs_g"] / (t["weight_kg"] * LB_PER_KG), 2)
+    return t
+
+
+def _formula_targets(day: str) -> dict:
     p = db.get_profile()
     g = goals()
     kg = current_weight(p)
     tr = day_training(day)
     tss, minutes = tr["tss"], tr["minutes"]
-    if minutes < 20:
-        key = "rest"
-    elif tss < 60:
-        key = "easy"
-    elif tss < 120:
-        key = "moderate"
-    elif tss < 200:
-        key = "hard"
-    else:
-        key = "very_hard"
+    key = _day_key(tr)
+    pre = _preload(day, p)
+    preload = None
+    if pre and DAY_TYPES.index(pre["key"]) > DAY_TYPES.index(key):
+        preload = {"for": pre["why"], "date": pre["tomorrow"], "from_key": key, "to_key": pre["key"],
+                   "extra_carbs_g": round((g["carbs_g_per_kg"][pre["key"]] - g["carbs_g_per_kg"][key]) * kg)}
+        key = pre["key"]
     cpk = g["carbs_g_per_kg"][key]
     carbs = cpk * kg
     protein = g["protein_g_per_kg"] * kg
@@ -280,9 +339,13 @@ def nutrition_targets(day: str) -> dict:
         maintenance = base_bmr * 1.35 + (tr["kcal"] or 0)
         kcal_source = {"method": "estimate", "bmr": round(base_bmr), "bmr_source": bmr_src, "daily_activity": round(base_bmr * 0.35), "training": round(tr["kcal"] or 0)}
     kcal_source["adjust"] = g["calorie_adjust_kcal"] or 0
-    kcal = maintenance + (g["calorie_adjust_kcal"] or 0)
-    fat = max(g["fat_min_g_per_kg"] * kg, (kcal - 4 * (carbs + protein)) / 9)
+    burn_target = maintenance + (g["calorie_adjust_kcal"] or 0)
+    fat = max(g["fat_min_g_per_kg"] * kg, (burn_target - 4 * (carbs + protein)) / 9)
     kcal = 4 * (carbs + protein) + 9 * fat
+    # Calories follow what you burn; they only go above that when extra carbs are needed (e.g. carb-loading).
+    kcal_source["carb_extra_kcal"] = max(0, round(kcal - burn_target))
+    if preload:
+        kcal_source["preload"] = preload
     sodium = 2300 + 600 * (minutes / 60)
     fluid_l = 2.7 + 0.7 * (minutes / 60)
     fueling = []
@@ -292,12 +355,16 @@ def nutrition_targets(day: str) -> dict:
         fueling.append("Session over 75 min: 40-60 g carbs/hour plus electrolytes.")
     if tss >= 120:
         fueling.append("Pre-session meal with 0.5-1.8 g/lb carbs 2-4 h before; 20-40 g protein + 0.5 g/lb carbs within an hour after.")
-    if minutes < 20:
+    if preload:
+        fueling.insert(0, f"Fueling for tomorrow's {preload['for']}: about {round(carbs)} g carbs today (+{preload['extra_carbs_g']} g). "
+                          "Spread them across meals, and keep dinner lower in fat and fiber so it digests easily.")
+    elif minutes < 20:
         fueling.append("Rest day: keep protein high, carbs moderate, prioritise vegetables and micronutrients.")
     if g["calorie_adjust_kcal"]:
         fueling.append(f"Custom calorie adjustment: {g['calorie_adjust_kcal']:+d} kcal/day.")
     return {
-        "date": day, "day_type": DAY_TYPE_LABELS[key], "day_type_key": key, "training": tr,
+        "date": day, "day_type": DAY_TYPE_LABELS[key] + (" · fueling for tomorrow" if preload else ""), "day_type_key": key,
+        "preload": preload, "training": tr,
         "weight_kg": round(kg, 1), "weight_lb": round(kg * LB_PER_KG, 1),
         "kcal": round(kcal), "carbs_g": round(carbs), "protein_g": round(protein), "fat_g": round(fat),
         "carbs_g_per_kg": cpk, "carbs_g_per_lb": round(cpk * KG_PER_LB, 2), "sodium_mg": int(round(sodium, -1)),

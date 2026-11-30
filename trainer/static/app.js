@@ -214,6 +214,12 @@ function workoutCard(w) {
 function kcalBreakdown(tg) {
   const k = tg.kcal_source;
   if (!k) return "";
+  if (tg.coach_set) {
+    const f = tg.formula || {};
+    return `<div class="kcal-breakdown coach-set"><i data-icon="spark"></i><span><b>Set by your coach:</b> ${esc(tg.coach_set.reason)}
+      <br><span class="muted">App estimate from your Garmin burn and training: ${fmt(f.kcal)} kcal · ${fmt(f.carbs_g)} g carbs · ${fmt(f.protein_g)} g protein · ${fmt(f.fat_g)} g fat.</span>
+      <button type="button" class="link-btn" data-clear-targets="${esc(tg.date)}">Use app estimate instead</button></span></div>`;
+  }
   const parts = k.method === "garmin"
     ? [[k.bmr, `resting${k.bmr_source === "garmin" ? " (Garmin)" : ""}`], [k.active, (k.live ? "active so far" : "active") + (k.swim_added ? ` (Garmin ${fmt(k.garmin_active)} + ${fmt(k.swim_added)} from workouts the watch hasn't uploaded to your daily total yet)` : " (Garmin)")], k.planned_remaining ? [k.planned_remaining, "planned sessions still to do"] : null]
     : [[k.bmr, "resting (estimate)"], [k.daily_activity, "daily activity (estimate)"], k.training ? [k.training, "training"] : null];
@@ -221,7 +227,10 @@ function kcalBreakdown(tg) {
   const txt = parts.filter(Boolean).map(([v, l], i) => `${i ? (v < 0 ? " − " : " + ") : ""}<b>${fmt(Math.abs(v))}</b> ${l}`).join("");
   const watch = k.live && k.garmin_total_so_far
     ? `<br>Garmin says burned today: <b>${fmt(k.garmin_total_so_far)}</b>${k.data_through ? ` as of <b>${new Date(k.data_through).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</b> (open Garmin Connect on your phone to update it)` : ""}. This target covers your <b>whole day</b>.` : "";
-  return `<div class="kcal-breakdown"><i data-icon="${k.method === "garmin" ? "watch" : "spark"}"></i><span>Calorie target = ${txt}${k.live ? " · updates with each Garmin sync" : ""}${watch}</span></div>`;
+  const pre = k.preload
+    ? `<br><b>Carb-loading for tomorrow's ${esc(k.preload.for)}:</b> +${fmt(k.preload.extra_carbs_g)} g carbs today${k.carb_extra_kcal ? `, which puts you <b>${fmt(k.carb_extra_kcal)} kcal</b> above what you burn` : ""}.`
+    : (k.carb_extra_kcal ? `<br>Includes <b>${fmt(k.carb_extra_kcal)} kcal</b> above your burn to cover today's carb and protein targets.` : "");
+  return `<div class="kcal-breakdown"><i data-icon="${k.method === "garmin" ? "watch" : "spark"}"></i><span>Calorie target = ${txt}${k.live ? " · updates with each Garmin sync" : ""}${watch}${pre}</span></div>`;
 }
 
 let tdDay = null; // null = today
@@ -324,7 +333,7 @@ $("form.composer[data-scope=coach]").addEventListener("submit", async (ev) => {
   const typing = chatBubble("coach typing", "<span></span><span></span><span></span>");
   try {
     const r = await api("/api/comments", { method: "POST", body: JSON.stringify({ text, date: todayISO() }) });
-    const notes = [r.changed_dates.length ? `✓ Plan updated for ${r.changed_dates.map(shortDate).join(", ")}` : "", r.nutrition_goals_changed ? "✓ Nutrition goals updated" : ""].filter(Boolean);
+    const notes = [r.changed_dates.length ? `✓ Plan updated for ${r.changed_dates.map(shortDate).join(", ")}` : "", (r.target_days || []).length ? `✓ Nutrition targets set for ${r.target_days.map(shortDate).join(", ")}` : r.nutrition_goals_changed ? "✓ Nutrition goals updated" : ""].filter(Boolean);
     typing.className = "msg coach";
     typing.innerHTML = `${esc(r.reply)}${notes.map((n) => `<span class="note">${esc(n)}</span>`).join("")}<div class="when">${nowLabel()}</div>`;
   } catch (e) {
@@ -709,6 +718,12 @@ async function loadIntake() {
   hydrateIcons($("#tab-nutrition"));
 }
 $("#food-day").addEventListener("change", loadIntake);
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-clear-targets]");
+  if (!b) return;
+  await api(`/api/nutrition/day-targets/${b.dataset.clearTargets}`, { method: "DELETE" });
+  loaders[activeTab()]();
+});
 $("#day-prev").addEventListener("click", () => { $("#food-day").value = addDays($("#food-day").value || todayISO(), -1); loadIntake(); });
 $("#day-next").addEventListener("click", () => { $("#food-day").value = addDays($("#food-day").value || todayISO(), 1); loadIntake(); });
 const drop = $("#drop");
