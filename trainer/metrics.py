@@ -144,28 +144,18 @@ def fitness_series(days_back: int = 120, days_forward: int = 21) -> list[dict]:
     start = min(view_start, s2d(first["d"])) if first and first["d"] else view_start
     start = max(start, view_start - timedelta(days=180))
     tss = daily_tss(d2s(start), d2s(end))
-    from . import readiness as rd
-
-    today = date.today()
-    ready = rd.readiness_series(d2s(start), d2s(min(end, today)))
-    ea = rd.energy_availability_series(d2s(start), d2s(min(end, today)))
-    ctl = atl = atl_adj = 0.0
+    ctl = atl = 0.0
     out = []
     d = start
+    today = date.today()
     while d <= end:
-        ds = d2s(d)
-        t = tss.get(ds, 0)
-        tsb = ctl - atl            # standard form going into the day
-        tsb_adj = ctl - atl_adj    # recovery-adjusted form going into the day
-        r = ready.get(ds)
-        m = rd.multiplier(r["z"] if r else None, ea.get(ds)) if d <= today else 1.0
-        ctl += (t - ctl) / 42      # fitness: built from the work actually done
+        t = tss.get(d2s(d), 0)
+        tsb = ctl - atl  # form going into the day
+        ctl += (t - ctl) / 42
         atl += (t - atl) / 7
-        atl_adj += (t * m - atl_adj) / 7
         if d >= view_start:
-            out.append({"date": ds, "tss": round(t, 1), "ctl": round(ctl, 1), "atl": round(atl, 1), "tsb": round(tsb, 1),
-                        "atl_adj": round(atl_adj, 1), "tsb_adj": round(tsb_adj, 1), "mult": m,
-                        "readiness": r["score"] if r else None, "ea": ea.get(ds), "projected": d > today})
+            out.append({"date": d2s(d), "tss": round(t, 1), "ctl": round(ctl, 1), "atl": round(atl, 1),
+                        "tsb": round(tsb, 1), "projected": d > today})
         d += timedelta(days=1)
     return out
 
@@ -548,12 +538,6 @@ def recovery_flags(day: str) -> list[str]:
     if w.get("sleep_hours") and w["sleep_hours"] < 6.5:
         flags.append(f"Only {w['sleep_hours']:.1f} h sleep.")
     series = [f for f in fitness_series(days_back=max(2, (date.today() - s2d(day)).days + 2), days_forward=0) if f["date"] <= day]
-    if series and series[-1]["tsb_adj"] < -30:
-        flags.append(f"Recovery-adjusted form is {series[-1]['tsb_adj']:.0f}: high accumulated fatigue.")
-    if series and series[-1]["readiness"] is not None and series[-1]["readiness"] < 35:
-        flags.append(f"Readiness {series[-1]['readiness']}/100: sleep/HRV/resting HR are well below your normal.")
-    low_ea = [f for f in series[-3:] if f["ea"] is not None and f["ea"] < 30]
-    if low_ea:
-        f = low_ea[-1]
-        flags.append(f"Low energy availability on {f['date'][5:]}: {f['ea']:.0f} kcal/kg fat-free mass (aim for 40+ in heavy training).")
+    if series and series[-1]["tsb"] < -30:
+        flags.append(f"Form (TSB) is {series[-1]['tsb']:.0f}: high accumulated fatigue.")
     return flags

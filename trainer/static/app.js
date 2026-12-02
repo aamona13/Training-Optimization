@@ -249,9 +249,8 @@ async function loadToday() {
   $("#cd-label").textContent = t.days_to_race != null ? `days to race · ${Math.floor(t.days_to_race / 7)} weeks` : "set your race date in Settings";
   $("#race-name").textContent = p.race_name ? `${p.race_name}${p.race_date ? " · " + dayName(p.race_date, { month: "long", day: "numeric", year: "numeric" }) : ""}` : "";
   $("#phase-track").innerHTML = phaseTrack(t.days_to_race);
-  const formNow = f.tsb_adj ?? f.tsb;
-  $("#form-gauge").innerHTML = formGauge(formNow) + `<div class="gauge-hint"><i data-icon="spark"></i>Recovery-adjusted${f.tsb != null && f.tsb_adj != null ? ` · TSS only: ${f.tsb > 0 ? "+" : ""}${Math.round(f.tsb)}` : ""} · tap to see why</div>`;
-  $("#hero-stats").innerHTML = [["Fitness", f.ctl, "--ctl"], ["Fatigue", f.atl_adj ?? f.atl, "--atl"], ["Readiness", t.readiness ? t.readiness.score : null, "--tsb"], ["Compliance", t.compliance.pct != null ? t.compliance.pct + "%" : null, null]]
+  $("#form-gauge").innerHTML = formGauge(f.tsb) + `<div class="gauge-hint"><i data-icon="spark"></i>What does this mean? Tap to see</div>`;
+  $("#hero-stats").innerHTML = [["Fitness", f.ctl, "--ctl"], ["Fatigue", f.atl, "--atl"], ["Compliance", t.compliance.pct != null ? t.compliance.pct + "%" : null, null]]
     .map(([l, v, c]) => `<div class="hero-stat"><b>${typeof v === "number" ? fmt(v) : v ?? "–"}</b><span>${c ? `<i class="sw" style="background:${css(c)}"></i>` : ""}${l}</span></div>`).join("");
 
   const wl = tr.wellness, series = (k, fn = (x) => x) => wl.map((x) => (x[k] == null ? null : fn(x[k])));
@@ -262,12 +261,7 @@ async function loadToday() {
   };
   const [hrvTxt, hrvCls] = delta(w.hrv, b.hrv), [rhrTxt, rhrCls] = delta(w.resting_hr, b.resting_hr, true);
   const lastWeight = t.targets.weight_kg ?? w.weight_kg ?? [...wl].reverse().find((x) => x.weight_kg)?.weight_kg;
-  const rdy = t.readiness, rdyParts = rdy ? Object.entries(rdy.parts).sort((a, b) => a[1] - b[1]) : [];
-  const partName = { hrv: "HRV", rhr: "resting HR", sleep: "sleep", bb: "Body Battery" };
   const kpis = [
-    ["readiness", "Readiness", "spark", rdy ? rdy.score : null, "/100",
-      rdy ? (rdy.score >= 60 ? `well recovered · best: ${partName[rdyParts[rdyParts.length - 1][0]]}` : rdy.score >= 40 ? "normal" : `low · ${partName[rdyParts[0][0]]} is down`) : "not enough data yet",
-      rdy ? (rdy.score >= 40 ? "good" : "warn") : "", tr.fitness.filter((x) => !x.projected).map((x) => x.readiness), css("--tsb")],
     ["hrv", "HRV", "pulse", w.hrv, "ms", hrvTxt || (w.hrv_status || "").toLowerCase(), hrvCls, series("hrv"), css("--ctl")],
     ["resting_hr", "Resting HR", "heart", w.resting_hr, "bpm", rhrTxt, rhrCls, series("resting_hr"), css("--atl")],
     ["sleep_hours", "Sleep", "moon", w.sleep_hours, "h", w.sleep_score ? `score ${fmt(w.sleep_score)}` : "", "", series("sleep_hours"), css("--tsb"), 1],
@@ -453,17 +447,13 @@ const METRICS = {
   weight_kg: { title: "Weight", unit: "lb", digits: 1, color: "--ctl", conv: (v) => U.lb(v),
     explain: `Your weigh-ins in pounds. Day-to-day changes are mostly water and glycogen, which swing several pounds after big training days or high-carb meals, so watch the <b>7-day average</b> rather than single readings.
       <br><br>For an Ironman, losing more than about 0.5-1 lb per week during heavy training usually costs performance.` },
-  readiness: { title: "Readiness", unit: "/100", digits: 0, color: "--tsb",
-    explain: `<b>Readiness</b> compares last night's numbers with <b>your own</b> previous 60 days: HRV (35%), resting heart rate (25%, lower is better), sleep (25%, vs. your norm and a 7.5 h need) and Body Battery peak (15%). <b>50 is your normal</b>; 65+ means unusually well recovered, under 35 means clearly run down.
-      <br><br>It changes how much your training counts toward fatigue: on a low-readiness day the same workout counts for up to 40% more, and on a very good day slightly less. <b>Energy availability</b> (food eaten minus exercise calories, per kg of fat-free mass) works the same way: under 30 adds fatigue, because under-fueled training is harder to recover from.` },
-  form: { title: "Form (recovery-adjusted)", unit: "", digits: 0,
+  form: { title: "Form (TSB)", unit: "", digits: 0,
     explain: `Every workout gets a <b>Training Stress Score (TSS)</b>: roughly, 100 = one hour as hard as you can sustain.
       <div class="zones">
         <div class="zone"><span class="sw" style="background:#3987e5"></span><b>Fitness (CTL)</b>: your average daily load over ~6 weeks, i.e. how much training your body is adapted to. You want this to climb steadily toward race day.</div>
         <div class="zone"><span class="sw" style="background:#d95926"></span><b>Fatigue (ATL)</b>: your average daily load over the last ~7 days, i.e. how much you've done lately.</div>
         <div class="zone"><span class="sw" style="background:#199e70"></span><b>Form (TSB)</b> = fitness − fatigue. Negative means you're carrying fatigue from recent training.</div>
       </div>
-      <br><b>Recovery-adjusted:</b> standard models (TrainingPeaks, Intervals.icu) treat a TSS of 100 the same whether you slept 5 hours or 9. Here each day's TSS is scaled by your <b>readiness</b> (HRV, resting HR, sleep, Body Battery vs. your own baseline) and <b>energy availability</b> before it adds to fatigue: ×0.90 on a great day, up to ×1.40 when you're run down or under-fueled. Fitness still builds from the work you actually did. The faint lines show the plain TSS-only version for comparison.
       <br>How to read form:
       <div class="zones">
         <div class="zone"><span class="sw" style="background:#ef7a7a"></span><b>Below −30 · Overreaching</b>: very high fatigue. Fine for a few days in a big block, but risky for longer (illness, injury, burnout).</div>
@@ -489,32 +479,15 @@ async function drawMetric() {
   const stat = (k, v, d = m.digits) => `<div class="md-stat"><div class="k">${k}</div><div class="v">${v == null ? "–" : fmt(v, d)}${v != null && m.unit ? ` <span class="muted small">${m.unit}</span>` : ""}</div></div>`;
   if (mdKey === "form") {
     const fit = r.fitness.filter((x) => !x.projected), last = fit[fit.length - 1] || {};
-    const fa = last.tsb_adj ?? last.tsb;
-    $("#md-title").innerHTML = `${fa == null ? "–" : (fa > 0 ? "+" : "") + Math.round(fa)}<small>${formZone(fa)?.[3] || ""}</small>`;
-    $("#md-stats").innerHTML = stat("Fitness (CTL)", last.ctl) + stat("Fatigue (adjusted)", last.atl_adj) + stat("Form (adjusted)", last.tsb_adj)
-      + stat("Form (TSS only)", last.tsb) + stat("Fatigue multiplier (7d avg)", avg(fit.slice(-7).map((x) => x.mult)), 2) + stat(`Fitness change (${mdDays}d)`, fit.length ? last.ctl - fit[0].ctl : null);
+    $("#md-title").innerHTML = `${last.tsb == null ? "–" : (last.tsb > 0 ? "+" : "") + Math.round(last.tsb)}<small>${formZone(last.tsb)?.[3] || ""}</small>`;
+    $("#md-stats").innerHTML = stat("Fitness (CTL)", last.ctl) + stat("Fatigue (ATL)", last.atl) + stat("Form (TSB)", last.tsb)
+      + stat(`Fitness change (${mdDays}d)`, fit.length ? last.ctl - fit[0].ctl : null) + stat("Avg TSS / day (7d)", avg(fit.slice(-7).map((x) => x.tss)));
     draw("c-detail", { type: "line",
       data: { labels: fit.map((x) => shortDate(x.date)), datasets: [
         lineSeries("Fitness (CTL)", fit.map((x) => x.ctl), css("--ctl"), { borderWidth: 2.5, fill: "origin", backgroundColor: areaFill(css("--ctl")) }),
-        lineSeries("Fatigue (adjusted)", fit.map((x) => x.atl_adj), css("--atl")),
-        lineSeries("Form (adjusted)", fit.map((x) => x.tsb_adj), css("--tsb")),
-        lineSeries("Fatigue (TSS only)", fit.map((x) => x.atl), css("--atl") + "55", { borderWidth: 1 }),
-        lineSeries("Form (TSS only)", fit.map((x) => x.tsb), css("--tsb") + "55", { borderWidth: 1 })] },
+        lineSeries("Fatigue (ATL)", fit.map((x) => x.atl), css("--atl")),
+        lineSeries("Form (TSB)", fit.map((x) => x.tsb), css("--tsb"))] },
       options: { scales: { y: { ticks: { callback: (v) => fmt(v) } } } } });
-    return;
-  }
-  if (mdKey === "readiness") {
-    const fit = r.fitness.filter((x) => !x.projected), vals = fit.map((x) => x.readiness), filled = vals.filter((v) => v != null);
-    const lastR = filled[filled.length - 1];
-    $("#md-title").innerHTML = lastR == null ? "–" : `${lastR}<small>/100</small>`;
-    $("#md-stats").innerHTML = stat("Latest", lastR) + stat("7-day avg", avg(vals.slice(-7))) + stat("28-day avg", avg(vals.slice(-28)))
-      + `<div class="md-stat"><div class="k">Energy availability (7d)</div><div class="v">${fmt(avg(fit.slice(-7).map((x) => x.ea)))} <span class="muted small">kcal/kg FFM</span></div></div>`
-      + `<div class="md-stat"><div class="k">Fatigue multiplier (7d)</div><div class="v">×${fmt(avg(fit.slice(-7).map((x) => x.mult)), 2)}</div></div>`;
-    draw("c-detail", { type: "line",
-      data: { labels: fit.map((x) => shortDate(x.date)), datasets: [
-        lineSeries("7-day avg", rolling(vals, 7), css("--tsb"), { borderWidth: 2.5, fill: "origin", backgroundColor: areaFill(css("--tsb")) }),
-        lineSeries("Readiness", vals, css("--tsb") + "70", { borderWidth: 1, tension: 0, pointRadius: mdDays <= 30 ? 2.5 : 0 })] },
-      options: { scales: { y: { min: 0, max: 100 } } } });
     return;
   }
   const conv = m.conv || ((v) => v);
@@ -617,12 +590,11 @@ async function loadTrends() {
       labels: fit.map((x) => shortDate(x.date)),
       datasets: [
         lineSeries("Fitness (CTL)", past("ctl"), css("--ctl"), { fill: "origin", backgroundColor: areaFill(css("--ctl")), borderWidth: 2.5 }),
-        lineSeries("Fatigue (adjusted)", past("atl_adj"), css("--atl")),
-        lineSeries("Form (adjusted)", past("tsb_adj"), css("--tsb")),
-        lineSeries("Fatigue (TSS only)", past("atl"), css("--atl") + "55", { borderWidth: 1 }),
+        lineSeries("Fatigue (ATL)", past("atl"), css("--atl")),
+        lineSeries("Form (TSB)", past("tsb"), css("--tsb")),
         lineSeries("CTL projected", proj("ctl"), css("--ctl"), { borderDash: [5, 4] }),
-        lineSeries("ATL projected", proj("atl_adj"), css("--atl"), { borderDash: [5, 4] }),
-        lineSeries("TSB projected", proj("tsb_adj"), css("--tsb"), { borderDash: [5, 4] }),
+        lineSeries("ATL projected", proj("atl"), css("--atl"), { borderDash: [5, 4] }),
+        lineSeries("TSB projected", proj("tsb"), css("--tsb"), { borderDash: [5, 4] }),
       ],
     },
     options: {

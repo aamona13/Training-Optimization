@@ -93,10 +93,6 @@ Dates are ISO (YYYY-MM-DD).
 Units: the athlete is in the US. Always write distances in miles (bike/run) and yards (swim), paces per mile and per 100 yd,
 body weight in pounds, fluids in fluid ounces, elevation in feet, temperature in °F. Macros stay in grams, sodium in mg,
 carbohydrate/protein targets as g/lb. The context data is already in these units.
-Training load: ctl/atl/tsb are the standard TSS model; atl_adj/tsb_adj are recovery-adjusted. Each day's TSS is multiplied by
-`mult` (0.90-1.40) before entering fatigue: >1 when readiness (z-scores of ln HRV, resting HR, sleep and Body Battery vs. the athlete's
-own previous 60 days; 0-100, 50 = normal) is low or energy availability (`ea`, food minus exercise kcal per kg fat-free mass) is under 30.
-Treat tsb_adj as the primary form number, and say when it differs meaningfully from TSS-only form and why.
 Planned sessions: plan_window[].session holds the exact workout the athlete will see in the app. When you describe a planned
 session, reproduce it faithfully: same distances, sets, paces, power, HR and rest. Never invent or replace intervals or targets.
 If you think a session should change (recovery, fatigue, schedule), say so as a clearly labelled suggestion; only replace_dates
@@ -107,8 +103,8 @@ In the morning brief you set today's targets; in chat, set day_targets whenever 
 app shows exactly the numbers you set, so your written advice and your numbers must always match. Keep calories ≈ 4×(carbs+protein) + 9×fat.
 Calorie rules: base every day on projected_full_day_burn (resting + active so far + planned sessions still to do + usual rest-of-day
 movement). Never set calories below projected burn unless the athlete has a deliberate deficit (deliberate_deficit_kcal < 0). Go above
-burn when it helps: refuelling the day after a long/hard session, carb-loading the day before one, low energy availability, or low
-readiness. The app keeps your intent as "burn + X", so the target keeps tracking the athlete's real burn as Garmin syncs.
+burn when it helps: refuelling the day after a long/hard session, carb-loading the day before one, or poor recovery (low HRV,
+short sleep, high resting HR). The app keeps your intent as "burn + X", so the target keeps tracking the athlete's real burn as Garmin syncs.
 Nutrition goals: the athlete can customise their daily targets (carbs per day type, protein, fat minimum, calorie adjustment,
 goal weight). When they ask to change them, return the full updated set; keep changes evidence-based and flag anything risky
 (e.g. aggressive deficits during heavy training, very low carbs before key sessions)."""
@@ -194,13 +190,31 @@ def context(day: str | None = None, plan_days: int = 14) -> str:
     past = [f for f in fit if not f["projected"]]
     ago = lambda n: metrics.d2s(d - timedelta(days=n))
     acts = []
-    for a in db.rows("SELECT date, sport, name, ROUND(duration_s/60) min, distance_m, avg_hr, avg_power, np, ROUND(tss) tss, aerobic_te "
+    for a in db.rows("SELECT date, sport, name, ROUND(duration_s/60) min, distance_m, avg_hr, avg_power, np, ROUND(tss) tss, ROUND(aerobic_te, 1) aerobic_te, raw "
                      "FROM activities WHERE date BETWEEN ? AND ? ORDER BY date", (ago(14), day)):
+        raw = json.loads(a.pop("raw") or "{}")
         dist = a.pop("distance_m") or 0
+        spd = raw.get("averageSpeed")
         if a["sport"] == "swim":
             a["yards"] = round(dist / metrics.M_PER_YD)
+            if spd:
+                a["pace_per_100yd"] = _pace(100 * metrics.M_PER_YD / spd)
+            if raw.get("averageSwimCadenceInStrokesPerMinute"):
+                a["stroke_rate_spm"] = round(raw["averageSwimCadenceInStrokesPerMinute"])
+            if raw.get("averageSwolf"):
+                a["swolf"] = round(raw["averageSwolf"])
         elif dist:
             a["miles"] = round(dist / metrics.M_PER_MI, 1)
+        if a["sport"] == "run":
+            if spd:
+                a["pace_per_mile"] = _pace(metrics.M_PER_MI / spd)
+            if raw.get("averageRunningCadenceInStepsPerMinute"):
+                a["cadence_spm"] = round(raw["averageRunningCadenceInStepsPerMinute"])
+        if a["sport"] == "bike":
+            if spd:
+                a["mph"] = round(spd * 2.23694, 1)
+            if raw.get("averageBikingCadenceInRevPerMinute"):
+                a["cadence_rpm"] = round(raw["averageBikingCadenceInRevPerMinute"])
         acts.append(a)
     well = db.rows("SELECT date, resting_hr, hrv, hrv_status, sleep_hours, sleep_score, body_battery_high, stress_avg, ROUND(weight_kg*2.20462,1) weight_lb "
                    "FROM wellness WHERE date BETWEEN ? AND ? ORDER BY date", (ago(14), day))
@@ -227,7 +241,6 @@ def context(day: str | None = None, plan_days: int = 14) -> str:
         "today": day, "weekday": d.strftime("%A"), "profile": p, "weeks_to_race": weeks_to_race,
         "suggested_phase": rules.phase(weeks_to_race),
         "fitness_now": past[-1] if past else None,
-        "readiness_today": __import__("trainer.readiness", fromlist=["x"]).readiness_series(day, day).get(day),
         "fitness_42d_ago": past[0] if past else None,
         "projected_end_of_plan": fit[-1] if fit else None,
         "weekly_volume": [{"week": w["week"], "hours": {k: w[k] for k in ("swim", "bike", "run", "strength", "other")}, "strength_sessions": w["strength_sessions"], "vo2max_run": w.get("vo2max_run"), "vo2max_bike": w.get("vo2max_bike"), "tss": w["tss"],
@@ -353,7 +366,7 @@ def retarget_day(day: str | None = None) -> dict:
         return {"reason": "app estimate (no coach key)"}
     prompt = (f"<context>{context(day, 3)}</context>\n\nSet the athlete's nutrition targets for {day} in `targets`, following the calorie "
               "rules: start from app_nutrition_targets (projected_full_day_burn and app_estimate), and account for yesterday's and "
-              "tomorrow's sessions, readiness and energy availability. push_text: one line summarising the targets; report_markdown: "
+              "tomorrow's sessions and recovery data. push_text: one line summarising the targets; report_markdown: "
               "2-3 short bullets explaining why.")
     out = _ask(prompt, MorningOut, effort="low")
     t = out.targets

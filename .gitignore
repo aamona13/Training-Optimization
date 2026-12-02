@@ -6,3 +6,4 @@ data/
 *.log
 .DS_Store
 .claude/
+trainer/local_corrections.py
