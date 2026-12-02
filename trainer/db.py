@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS sync_log (
   source TEXT, status TEXT, message TEXT
 );
 
+CREATE TABLE IF NOT EXISTS nutrition_corrections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, food TEXT NOT NULL, new_label TEXT, note TEXT,
+  kcal REAL, carbs_g REAL, protein_g REAL, fat_g REAL, fiber_g REAL,          -- corrected values for the food
+  d_kcal REAL, d_carbs_g REAL, d_protein_g REAL, d_fat_g REAL, d_fiber_g REAL, -- change applied to the day total
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS day_targets (
   date TEXT PRIMARY KEY, kcal REAL, carbs_g REAL, protein_g REAL, fat_g REAL, reason TEXT,
   source TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -104,6 +111,8 @@ def init():
         for col in ("vo2max_run", "vo2max_bike"):
             if col not in cols:
                 c.execute(f"ALTER TABLE wellness ADD COLUMN {col} REAL")
+        if "kcal_offset" not in {r[1] for r in c.execute("PRAGMA table_info(day_targets)")}:
+            c.execute("ALTER TABLE day_targets ADD COLUMN kcal_offset REAL")
         pcols = {r[1] for r in c.execute("PRAGMA table_info(planned_workouts)")}
         for col, typ in (("distance_m", "REAL"), ("lift_focus", "TEXT"), ("bullets", "TEXT")):
             if col not in pcols:

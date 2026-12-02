@@ -144,18 +144,28 @@ def fitness_series(days_back: int = 120, days_forward: int = 21) -> list[dict]:
     start = min(view_start, s2d(first["d"])) if first and first["d"] else view_start
     start = max(start, view_start - timedelta(days=180))
     tss = daily_tss(d2s(start), d2s(end))
-    ctl = atl = 0.0
+    from . import readiness as rd
+
+    today = date.today()
+    ready = rd.readiness_series(d2s(start), d2s(min(end, today)))
+    ea = rd.energy_availability_series(d2s(start), d2s(min(end, today)))
+    ctl = atl = atl_adj = 0.0
     out = []
     d = start
-    today = date.today()
     while d <= end:
-        t = tss.get(d2s(d), 0)
-        tsb = ctl - atl  # form going into the day
-        ctl += (t - ctl) / 42
+        ds = d2s(d)
+        t = tss.get(ds, 0)
+        tsb = ctl - atl            # standard form going into the day
+        tsb_adj = ctl - atl_adj    # recovery-adjusted form going into the day
+        r = ready.get(ds)
+        m = rd.multiplier(r["z"] if r else None, ea.get(ds)) if d <= today else 1.0
+        ctl += (t - ctl) / 42      # fitness: built from the work actually done
         atl += (t - atl) / 7
+        atl_adj += (t * m - atl_adj) / 7
         if d >= view_start:
-            out.append({"date": d2s(d), "tss": round(t, 1), "ctl": round(ctl, 1), "atl": round(atl, 1),
-                        "tsb": round(tsb, 1), "projected": d > today})
+            out.append({"date": ds, "tss": round(t, 1), "ctl": round(ctl, 1), "atl": round(atl, 1), "tsb": round(tsb, 1),
+                        "atl_adj": round(atl_adj, 1), "tsb_adj": round(tsb_adj, 1), "mult": m,
+                        "readiness": r["score"] if r else None, "ea": ea.get(ds), "projected": d > today})
         d += timedelta(days=1)
     return out
 
@@ -268,13 +278,43 @@ def _preload(day: str, p: dict) -> dict | None:
     return {"key": need, "tomorrow": tomorrow, "why": f"{label} ({round(tr['longest_min'])} min)" if ws else label}
 
 
+def _postload(day: str) -> dict | None:
+    """Refuel the day after a long or hard session: after a 'very hard' / 2.5 h+ day eat at least at the
+    'hard' carb level, after a 'hard' day at least 'moderate' (glycogen takes ~24-48 h to restore)."""
+    yesterday = d2s(s2d(day) - timedelta(days=1))
+    tr = day_training(yesterday)
+    if _day_key(tr) == "very_hard" or tr["longest_min"] >= 150:
+        need = "hard"
+    elif _day_key(tr) == "hard":
+        need = "moderate"
+    else:
+        return None
+    a = db.one("SELECT name, duration_s FROM activities WHERE date=? ORDER BY duration_s DESC LIMIT 1", (yesterday,))
+    label = f"{a['name']} ({round((a['duration_s'] or 0) / 60)} min)" if a else "yesterday's big session"
+    return {"key": need, "yesterday": yesterday, "why": label}
+
+
+def _typical_neat(day: str) -> float:
+    """Typical non-workout active calories per day (walking, daily life) over the previous 14 full days."""
+    vals = []
+    for r in db.rows("SELECT date, active_kcal FROM wellness WHERE date < ? AND date >= ? AND active_kcal IS NOT NULL",
+                     (day, d2s(s2d(day) - timedelta(days=14)))):
+        wk = sum(max(0.0, (a["calories"] or 0) - (json.loads(a["raw"] or "{}").get("bmrCalories") or 0))
+                 for a in db.rows("SELECT calories, raw FROM activities WHERE date=?", (r["date"],)))
+        vals.append(max(0.0, r["active_kcal"] - wk))
+    vals.sort()
+    return vals[len(vals) // 2] if vals else 300.0
+
+
 def set_day_targets(day: str, kcal, carbs_g, protein_g, fat_g, reason: str, source: str = "coach"):
-    """The coach's targets for one day. Calories are kept consistent with the macros."""
+    """The coach's targets for one day. Calories are stored as an offset from the day's projected burn,
+    so the target keeps tracking what you actually burn as Garmin syncs through the day."""
     macro_kcal = 4 * (carbs_g + protein_g) + 9 * fat_g
     if not kcal or abs(kcal - macro_kcal) > 0.08 * macro_kcal:
         kcal = macro_kcal
-    db.execute("INSERT OR REPLACE INTO day_targets(date,kcal,carbs_g,protein_g,fat_g,reason,source) VALUES (?,?,?,?,?,?,?)",
-               (day, round(kcal), round(carbs_g), round(protein_g), round(fat_g), reason, source))
+    burn_target = _formula_targets(day)["burn_target"]
+    db.execute("INSERT OR REPLACE INTO day_targets(date,kcal,carbs_g,protein_g,fat_g,reason,source,kcal_offset) VALUES (?,?,?,?,?,?,?,?)",
+               (day, round(kcal), round(carbs_g), round(protein_g), round(fat_g), reason, source, round(kcal - burn_target)))
 
 
 def clear_day_targets(day: str):
@@ -288,8 +328,16 @@ def nutrition_targets(day: str, formula_only: bool = False) -> dict:
     o = db.one("SELECT * FROM day_targets WHERE date=?", (day,))
     if o:
         t["formula"] = {k: t[k] for k in ("kcal", "carbs_g", "protein_g", "fat_g")}
-        t.update({"kcal": int(o["kcal"]), "carbs_g": int(o["carbs_g"]), "protein_g": int(o["protein_g"]), "fat_g": int(o["fat_g"])})
-        t["coach_set"] = {"reason": o["reason"], "at": o["created_at"], "source": o["source"]}
+        # Coach intent = "burn + offset". Never below projected burn (which already includes any deliberate deficit goal).
+        offset = o["kcal_offset"] if o["kcal_offset"] is not None else (o["kcal"] - t["burn_target"])
+        offset = max(0.0, offset)
+        carbs, protein = float(o["carbs_g"]), float(o["protein_g"])
+        fat_min = goals()["fat_min_g_per_kg"] * t["weight_kg"]
+        fat = max(fat_min, (t["burn_target"] + offset - 4 * (carbs + protein)) / 9)
+        kcal = 4 * (carbs + protein) + 9 * fat
+        t.update({"kcal": round(kcal), "carbs_g": round(carbs), "protein_g": round(protein), "fat_g": round(fat)})
+        t["coach_set"] = {"reason": o["reason"], "at": o["created_at"], "source": o["source"], "offset": round(offset),
+                          "projected_burn": round(t["burn_target"])}
         t["day_type"] = t["day_type"] + " · set by coach"
         if t["weight_kg"]:
             t["carbs_g_per_lb"] = round(t["carbs_g"] / (t["weight_kg"] * LB_PER_KG), 2)
@@ -304,11 +352,17 @@ def _formula_targets(day: str) -> dict:
     tss, minutes = tr["tss"], tr["minutes"]
     key = _day_key(tr)
     pre = _preload(day, p)
-    preload = None
+    post = _postload(day)
+    preload = postload = None
     if pre and DAY_TYPES.index(pre["key"]) > DAY_TYPES.index(key):
         preload = {"for": pre["why"], "date": pre["tomorrow"], "from_key": key, "to_key": pre["key"],
                    "extra_carbs_g": round((g["carbs_g_per_kg"][pre["key"]] - g["carbs_g_per_kg"][key]) * kg)}
-        key = pre["key"]
+    if post and DAY_TYPES.index(post["key"]) > DAY_TYPES.index(key):
+        postload = {"for": post["why"], "date": post["yesterday"], "from_key": key, "to_key": post["key"],
+                    "extra_carbs_g": round((g["carbs_g_per_kg"][post["key"]] - g["carbs_g_per_kg"][key]) * kg)}
+    for extra in (preload, postload):
+        if extra and DAY_TYPES.index(extra["to_key"]) > DAY_TYPES.index(key):
+            key = extra["to_key"]
     cpk = g["carbs_g_per_kg"][key]
     carbs = cpk * kg
     protein = g["protein_g_per_kg"] * kg
@@ -327,17 +381,28 @@ def _formula_targets(day: str) -> dict:
             for pw in db.rows("SELECT sport, duration_min FROM planned_workouts WHERE date=? AND status='planned' AND sport!='rest'", (day,)):
                 # active (above-resting) burn only: resting is already counted for the whole day
                 remaining += (pw["duration_min"] or 0) / 60 * max(0, SPORT_KCAL_PER_HR.get(pw["sport"], 400) - base_bmr / 24)
-        maintenance = base_bmr + adj["active"] + remaining
         live = day == db.today()
+        rest_of_day = 0.0
+        if live:  # everyday movement you haven't done yet today (from your last 14 days)
+            from datetime import datetime
+
+            workouts_today = sum(max(0.0, (a["calories"] or 0) - (json.loads(a["raw"] or "{}").get("bmrCalories") or 0))
+                                 for a in db.rows("SELECT calories, raw FROM activities WHERE date=?", (day,)))
+            neat_so_far = max(0.0, garmin_active - workouts_today)
+            hour = datetime.now().hour
+            rest_of_day = max(0.0, _typical_neat(day) - neat_so_far) * (1.0 if hour < 21 else 0.3)
+        maintenance = base_bmr + adj["active"] + remaining + rest_of_day
         burned_now, data_through = None, None
         if live and w["total_kcal"]:
             burned_now, data_through = _burned_now(day, w, adj["active"], base_bmr)
         kcal_source = {"method": "garmin", "bmr": round(base_bmr), "bmr_source": bmr_src, "active": round(adj["active"]),
                        "garmin_active": round(garmin_active), "swim_added": round(adj["swim_added"]), "planned_remaining": round(remaining),
-                       "live": live, "data_through": data_through, "garmin_total_so_far": burned_now}
+                       "live": live, "data_through": data_through, "garmin_total_so_far": burned_now,
+                       "rest_of_day": round(rest_of_day), "projected_burn": round(maintenance)}
     else:
         maintenance = base_bmr * 1.35 + (tr["kcal"] or 0)
-        kcal_source = {"method": "estimate", "bmr": round(base_bmr), "bmr_source": bmr_src, "daily_activity": round(base_bmr * 0.35), "training": round(tr["kcal"] or 0)}
+        kcal_source = {"method": "estimate", "bmr": round(base_bmr), "bmr_source": bmr_src, "daily_activity": round(base_bmr * 0.35), "training": round(tr["kcal"] or 0),
+                       "projected_burn": round(maintenance)}
     kcal_source["adjust"] = g["calorie_adjust_kcal"] or 0
     burn_target = maintenance + (g["calorie_adjust_kcal"] or 0)
     fat = max(g["fat_min_g_per_kg"] * kg, (burn_target - 4 * (carbs + protein)) / 9)
@@ -346,6 +411,8 @@ def _formula_targets(day: str) -> dict:
     kcal_source["carb_extra_kcal"] = max(0, round(kcal - burn_target))
     if preload:
         kcal_source["preload"] = preload
+    if postload:
+        kcal_source["postload"] = postload
     sodium = 2300 + 600 * (minutes / 60)
     fluid_l = 2.7 + 0.7 * (minutes / 60)
     fueling = []
@@ -358,13 +425,15 @@ def _formula_targets(day: str) -> dict:
     if preload:
         fueling.insert(0, f"Fueling for tomorrow's {preload['for']}: about {round(carbs)} g carbs today (+{preload['extra_carbs_g']} g). "
                           "Spread them across meals, and keep dinner lower in fat and fiber so it digests easily.")
+    elif postload:
+        fueling.insert(0, f"Refueling after yesterday's {postload['for']}: about {round(carbs)} g carbs today to restore glycogen.")
     elif minutes < 20:
         fueling.append("Rest day: keep protein high, carbs moderate, prioritise vegetables and micronutrients.")
     if g["calorie_adjust_kcal"]:
         fueling.append(f"Custom calorie adjustment: {g['calorie_adjust_kcal']:+d} kcal/day.")
     return {
-        "date": day, "day_type": DAY_TYPE_LABELS[key] + (" · fueling for tomorrow" if preload else ""), "day_type_key": key,
-        "preload": preload, "training": tr,
+        "date": day, "day_type": DAY_TYPE_LABELS[key] + (" · fueling for tomorrow" if preload else " · refuel day" if postload else ""),
+        "day_type_key": key, "preload": preload, "postload": postload, "training": tr, "burn_target": burn_target,
         "weight_kg": round(kg, 1), "weight_lb": round(kg * LB_PER_KG, 1),
         "kcal": round(kcal), "carbs_g": round(carbs), "protein_g": round(protein), "fat_g": round(fat),
         "carbs_g_per_kg": cpk, "carbs_g_per_lb": round(cpk * KG_PER_LB, 2), "sodium_mg": int(round(sodium, -1)),
@@ -478,7 +547,13 @@ def recovery_flags(day: str) -> list[str]:
         flags.append(f"Resting HR {w['resting_hr']:.0f} is 5+ bpm above baseline ({rhr_b:.0f}).")
     if w.get("sleep_hours") and w["sleep_hours"] < 6.5:
         flags.append(f"Only {w['sleep_hours']:.1f} h sleep.")
-    series = fitness_series(days_back=1, days_forward=0)
-    if series and series[-1]["tsb"] < -30:
-        flags.append(f"Form (TSB) is {series[-1]['tsb']:.0f}: high accumulated fatigue.")
+    series = [f for f in fitness_series(days_back=max(2, (date.today() - s2d(day)).days + 2), days_forward=0) if f["date"] <= day]
+    if series and series[-1]["tsb_adj"] < -30:
+        flags.append(f"Recovery-adjusted form is {series[-1]['tsb_adj']:.0f}: high accumulated fatigue.")
+    if series and series[-1]["readiness"] is not None and series[-1]["readiness"] < 35:
+        flags.append(f"Readiness {series[-1]['readiness']}/100: sleep/HRV/resting HR are well below your normal.")
+    low_ea = [f for f in series[-3:] if f["ea"] is not None and f["ea"] < 30]
+    if low_ea:
+        f = low_ea[-1]
+        flags.append(f"Low energy availability on {f['date'][5:]}: {f['ea']:.0f} kcal/kg fat-free mass (aim for 40+ in heavy training).")
     return flags

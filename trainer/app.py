@@ -9,7 +9,7 @@ from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import activity, coach, cronometer, db, garmin_personal, garmin_sync, jobs, metrics, notify, plan_view
+from . import activity, coach, readiness, cronometer, db, garmin_personal, garmin_sync, jobs, metrics, notify, plan_view
 from .config import GARMIN_TOKENS, env, has_claude, ntfy_topic
 
 STATIC = Path(__file__).parent / "static"
@@ -88,6 +88,7 @@ def today(day: str | None = None):
         "baselines": {"hrv": metrics.baseline("hrv", day), "resting_hr": metrics.baseline("resting_hr", day), "sleep_hours": metrics.baseline("sleep_hours", day)},
         "flags": metrics.recovery_flags(day),
         "fitness": fit[-1] if fit else None,
+        "readiness": readiness.readiness_series(day, day).get(day),
         "compliance": metrics.compliance(28),
         "morning": db.one("SELECT * FROM reports WHERE date=? AND kind='morning'", (day,)),
         "evening": db.one("SELECT * FROM reports WHERE kind='evening' AND date IN (?,?) ORDER BY date DESC LIMIT 1", (day, yesterday)),

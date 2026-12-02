@@ -72,6 +72,7 @@ def import_csv_text(text: str) -> str:
     data = list(reader)
     if kind == "servings":
         dates = sorted({r.get("Day") or r.get("Date") for r in data if (r.get("Day") or r.get("Date"))})
+        has_nutrients = any(_nutrients(r) for r in data[:20])
         with db.db() as c:
             for d in dates:
                 c.execute("DELETE FROM food_servings WHERE date=? AND source='cronometer'", (d,))
@@ -85,9 +86,14 @@ def import_csv_text(text: str) -> str:
                     (d, r.get("Time"), r.get("Group"), r.get("Food Name"), r.get("Amount"),
                      _pick(n, "energy"), _pick(n, "carbs"), _pick(n, "protein"), _pick(n, "fat"), json.dumps(n)),
                 )
-        # Rebuild daily totals from servings for those dates (in case Daily Nutrition wasn't exported)
-        for d in dates:
-            _daily_from_servings(d)
+        with db.db() as c:
+            for d in dates:
+                apply_corrections(c, d, daily=False)
+        # Rebuild daily totals from servings only if the export has per-food nutrients
+        # (Cronometer's automatic export doesn't; the Daily Nutrition export carries the totals then)
+        if has_nutrients:
+            for d in dates:
+                _daily_from_servings(d)
         return f"servings: {len(data)} items over {len(dates)} days"
     # daily nutrition
     with db.db() as c:
@@ -103,7 +109,58 @@ def import_csv_text(text: str) -> str:
                 (d, _pick(n, "energy"), _pick(n, "carbs"), _pick(n, "protein"), _pick(n, "fat"),
                  _pick(n, "fiber"), _pick(n, "sodium"), _pick(n, "potassium"), json.dumps(n)),
             )
+            apply_corrections(c, d, daily=True)
     return f"daily nutrition: {len(data)} days"
+
+
+# ---------------------------------------------------------------- saved corrections (survive re-imports)
+
+_KEYS = {"kcal": "Energy (kcal)", "carbs_g": "Carbs (g)", "protein_g": "Protein (g)", "fat_g": "Fat (g)", "fiber_g": "Fiber (g)"}
+
+
+def apply_corrections(c, d: str, daily: bool = True):
+    """Re-apply saved fixes for one day after it's (re)imported. daily=True adjusts the day's totals;
+    daily=False updates the food entry itself (label + corrected numbers)."""
+    for fix in c.execute("SELECT * FROM nutrition_corrections WHERE date=?", (d,)).fetchall():
+        if daily:
+            row = c.execute("SELECT nutrients FROM daily_nutrition WHERE date=?", (d,)).fetchone()
+            if not row:
+                continue
+            n = json.loads(row["nutrients"] or "{}")
+            for col, key in _KEYS.items():
+                delta = fix["d_" + col] or 0
+                if key in n:
+                    n[key] = round(n[key] + delta, 2)
+            c.execute("UPDATE daily_nutrition SET kcal=kcal+?, carbs_g=carbs_g+?, protein_g=protein_g+?, fat_g=fat_g+?, "
+                      "fiber_g=COALESCE(fiber_g,0)+?, nutrients=? WHERE date=?",
+                      (fix["d_kcal"] or 0, fix["d_carbs_g"] or 0, fix["d_protein_g"] or 0, fix["d_fat_g"] or 0,
+                       fix["d_fiber_g"] or 0, json.dumps(n), d))
+        else:
+            n = {_KEYS[k]: round(fix[k], 2) for k in _KEYS if fix[k] is not None}
+            c.execute("UPDATE food_servings SET food=COALESCE(?, food), kcal=?, carbs_g=?, protein_g=?, fat_g=?, nutrients=? "
+                      "WHERE date=? AND food=?", (fix["new_label"], fix["kcal"], fix["carbs_g"], fix["protein_g"], fix["fat_g"],
+                                                 json.dumps(n), d, fix["food"]))
+
+
+def add_correction(d: str, food: str, new_label: str, note: str, logged: dict, corrected: dict):
+    """Save a fix and apply it now. logged/corrected: {kcal, carbs_g, protein_g, fat_g, fiber_g} for the food."""
+    delta = {k: corrected[k] - logged[k] for k in _KEYS}
+    with db.db() as c:
+        c.execute("DELETE FROM nutrition_corrections WHERE date=? AND food=?", (d, food))
+        c.execute("INSERT INTO nutrition_corrections(date,food,new_label,note,kcal,carbs_g,protein_g,fat_g,fiber_g,"
+                  "d_kcal,d_carbs_g,d_protein_g,d_fat_g,d_fiber_g) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (d, food, new_label, note, *(corrected[k] for k in _KEYS), *(delta[k] for k in _KEYS)))
+        apply_corrections(c, d, daily=False)
+        # apply only this fix's delta to today's stored totals (other fixes for the day are already applied)
+        row = c.execute("SELECT nutrients FROM daily_nutrition WHERE date=?", (d,)).fetchone()
+        if row:
+            n = json.loads(row["nutrients"] or "{}")
+            for col, key in _KEYS.items():
+                if key in n:
+                    n[key] = round(n[key] + delta[col], 2)
+            c.execute("UPDATE daily_nutrition SET kcal=kcal+?, carbs_g=carbs_g+?, protein_g=protein_g+?, fat_g=fat_g+?, "
+                      "fiber_g=COALESCE(fiber_g,0)+?, nutrients=? WHERE date=?",
+                      (delta["kcal"], delta["carbs_g"], delta["protein_g"], delta["fat_g"], delta["fiber_g"], json.dumps(n), d))
 
 
 def _daily_from_servings(d: str):
