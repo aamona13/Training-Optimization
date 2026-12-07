@@ -181,9 +181,8 @@ let STATUS = null;
 async function loadStatus() {
   STATUS = await api("/api/status");
   const msgs = [];
-  if (STATUS.demo) msgs.push("Showing <b>demo data</b>. Run <code>python -m trainer.cli clear-demo</code> once your accounts are connected.");
   if (!STATUS.claude) msgs.push("No Anthropic API key set — plans and summaries use the rule-based coach. Add <code>ANTHROPIC_API_KEY</code> to <code>.env</code>.");
-  if (!STATUS.garmin && !STATUS.demo) msgs.push("Garmin not connected. Run <code>python -m trainer.cli garmin-key</code>.");
+  if (!STATUS.garmin) msgs.push("Garmin not connected. Run <code>python -m trainer.cli garmin-key</code>.");
   $("#banner").hidden = !msgs.length;
   $("#banner").innerHTML = msgs.join("<br>");
   const dot = (on, label) => `<div><span class="dot ${on ? "on" : ""}"></span>${label}</div>`;
@@ -215,8 +214,12 @@ function kcalBreakdown(tg) {
   const k = tg.kcal_source;
   if (!k) return "";
   if (tg.coach_set) {
-    const f = tg.formula || {};
-    return `<div class="kcal-breakdown coach-set"><i data-icon="spark"></i><span><b>Set by your coach:</b> ${esc(tg.coach_set.reason)}
+    const f = tg.formula || {}, cs = tg.coach_set, s = cs.set || {};
+    const moved = cs.burn_change && Math.abs(cs.burn_change) >= 25
+      ? `<br><b>Why this differs from your brief:</b> your coach set <b>${fmt(s.kcal)} kcal · ${fmt(s.carbs_g)} g carbs · ${fmt(s.protein_g)} g protein · ${fmt(s.fat_g)} g fat</b>
+         when your projected burn was ${fmt(cs.burn_at_set)}. It's now ${fmt(cs.projected_burn)} (${cs.burn_change > 0 ? "+" : "−"}${fmt(Math.abs(cs.burn_change))}),
+         so carbs moved to <b>${fmt(tg.carbs_g)} g</b>; protein and fat stay as set.` : "";
+    return `<div class="kcal-breakdown coach-set"><i data-icon="spark"></i><span><b>Set by your coach:</b> ${esc(tg.coach_set.reason)}${moved}
       <br>Calories = projected burn today <b>${fmt(tg.coach_set.projected_burn)}</b>${tg.coach_set.offset ? ` + <b>${fmt(tg.coach_set.offset)}</b> from your coach` : ""}${tg.kcal > tg.coach_set.projected_burn + (tg.coach_set.offset || 0) + 20 ? " (raised to fit your carbs and protein)" : ""}. It updates as Garmin syncs.
       <br><span class="muted">App estimate from your Garmin burn and training: ${fmt(f.kcal)} kcal · ${fmt(f.carbs_g)} g carbs · ${fmt(f.protein_g)} g protein · ${fmt(f.fat_g)} g fat.</span>
       <button type="button" class="link-btn" data-clear-targets="${esc(tg.date)}">Use app estimate instead</button></span></div>`;

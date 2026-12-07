@@ -21,10 +21,6 @@ from . import db
 from .config import KEYRING_SERVICE, watch_dir
 
 # Map Cronometer column names (lowercased, unit stripped) -> our fixed columns
-FIXED = {
-    "energy": "kcal", "carbs": "carbs_g", "net carbs": None, "protein": "protein_g", "fat": "fat_g",
-    "fiber": "fiber_g", "sodium": "sodium_mg", "potassium": "potassium_mg",
-}
 COL_RE = re.compile(r"^(.*?)\s*\(([^)]*)\)\s*$")
 
 

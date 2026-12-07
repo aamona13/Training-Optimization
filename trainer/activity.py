@@ -231,7 +231,7 @@ def workout_detail(wid: int) -> dict | None:
     dur = w["duration_min"] or 0
     fuel = []
     if w["sport"] not in ("rest", "strength") and dur:
-        kcal = round(dur / 60 * metrics.SPORT_KCAL_PER_HR.get(w["sport"], 400))
+        kcal = round(dur / 60 * metrics.sport_kcal_per_hr(w["sport"]))
         fuel.append({"label": "Estimated burn", "value": f"~{kcal:,} kcal"})
         if dur >= 75:
             fuel.append({"label": "Carbs during", "value": f"{round(dur / 60 * 60)}-{round(dur / 60 * 90)} g (60-90 g/h)"})

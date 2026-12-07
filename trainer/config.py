@@ -19,7 +19,6 @@ def _default_data_dir() -> Path:
 DATA_DIR = Path(os.getenv("TRAINER_DATA_DIR") or _default_data_dir())
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "trainer.db"
-GARMIN_TOKENS = DATA_DIR / "garmin_tokens"
 
 
 def _migrate_legacy_data():
@@ -68,11 +67,6 @@ def dashboard_url() -> str:
 
 def watch_dir() -> Path:
     return Path(env("CRONOMETER_WATCH_DIR", "~/Downloads")).expanduser()
-
-
-def hhmm(name: str, default: str) -> tuple[int, int]:
-    h, m = env(name, default).split(":")
-    return int(h), int(m)
 
 
 def has_claude() -> bool:

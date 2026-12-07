@@ -5,8 +5,7 @@ Create a key at https://connect.garmin.com/app/settings/personalApiToken and sav
 The key is exchanged for a 24-hour bearer token, cached in data/garmin_personal_token.json.
 
 Endpoint paths follow Garmin's official client (github.com/garmin/connect-personal-api-python).
-Garmin doesn't document response field names, so parsing below is tolerant and the raw JSON is
-kept; run `python -m trainer.cli garmin-check` to see the shapes your account returns.
+Garmin doesn't document response field names, so parsing is tolerant and the raw JSON is kept.
 """
 import base64
 import json
@@ -115,23 +114,11 @@ class PersonalClient:
     def daily_summaries(self, start: str, end: str):
         return self.get("/usersummary-service/v2/dailysummaries", startDate=start, endDate=end)
 
-    def body_battery(self, start: str, end: str):
-        return self.get("/wellness-service/wellness/bodyBattery/reports/daily", startDate=start, endDate=end)
-
-    def heart_rate(self, day: str):
-        return self.get("/wellness-service/wellness/dailyHeartRate", date=day)
-
-    def sleep(self, day: str):
-        return self.get("/sleep-service/sleep/dailySleep", date=day)
-
     def sleep_range(self, start: str, end: str):
         return self.get("/sleep-service/sleep/dailySleepSummariesByDate", startDate=start, endDate=end)
 
     def hrv_range(self, start: str, end: str):
         return self.get(f"/hrv-service/hrv/daily/{start}/{end}")
-
-    def hrv(self, day: str):
-        return self.get(f"/hrv-service/hrv/{day}")
 
     def weight(self, start: str, end: str):
         return self.get(f"/weight-service/weight/range/{start}/{end}", includeAll="true")
@@ -139,8 +126,4 @@ class PersonalClient:
     def vo2max(self, start: str, end: str):
         return self.get(f"/metrics-service/metrics/maxmet/daily/{start}/{end}")
 
-    def stress(self, start: str, end: str):
-        return self.get(f"/usersummary-service/stats/stress/daily/{start}/{end}")
 
-    def steps(self, start: str, end: str):
-        return self.get(f"/usersummary-service/stats/steps/daily/{start}/{end}")

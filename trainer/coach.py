@@ -358,22 +358,6 @@ def evening_report(day: str | None = None) -> dict:
     return {"push_text": push, "content": content}
 
 
-def retarget_day(day: str | None = None) -> dict:
-    """Have the coach (re)decide one day's calories and macros with the latest burn and adjacent sessions."""
-    day = day or db.today()
-    if not has_claude():
-        metrics.clear_day_targets(day)
-        return {"reason": "app estimate (no coach key)"}
-    prompt = (f"<context>{context(day, 3)}</context>\n\nSet the athlete's nutrition targets for {day} in `targets`, following the calorie "
-              "rules: start from app_nutrition_targets (projected_full_day_burn and app_estimate), and account for yesterday's and "
-              "tomorrow's sessions and recovery data. push_text: one line summarising the targets; report_markdown: "
-              "2-3 short bullets explaining why.")
-    out = _ask(prompt, MorningOut, effort="low")
-    t = out.targets
-    metrics.set_day_targets(day, t.kcal, t.carbs_g, t.protein_g, t.fat_g, t.reason, "coach-retarget")
-    return {"reason": t.reason, "why": out.report_markdown}
-
-
 def morning_brief(day: str | None = None) -> dict:
     day = day or db.today()
     if has_claude():

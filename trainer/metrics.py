@@ -54,6 +54,18 @@ def reset_goals():
 
 
 SPORT_KCAL_PER_HR = {"swim": 550, "bike": 650, "run": 800, "brick": 720, "strength": 350, "other": 400}
+
+
+def sport_kcal_per_hr(sport: str) -> float:
+    """The athlete's own burn rate for a sport (median of the last 60 days with at least 3 sessions), else the default."""
+    rows = db.rows("SELECT calories / (duration_s / 3600.0) AS r FROM activities WHERE sport=? AND calories > 0 AND duration_s >= 900 "
+                   "AND date >= date('now', 'localtime', '-60 days')", (sport,))
+    rates = sorted(r["r"] for r in rows if r["r"])
+    if len(rates) >= 3:
+        return float(rates[len(rates) // 2])
+    return float(SPORT_KCAL_PER_HR.get(sport, 400))
+
+
 SPORT_DEFAULT_TSS_PER_HR = {"swim": 55, "bike": 60, "run": 70, "brick": 70, "strength": 40, "other": 40}
 
 # (label, Cronometer name prefix, unit, male RDA, female RDA)
@@ -160,9 +172,6 @@ def fitness_series(days_back: int = 120, days_forward: int = 21) -> list[dict]:
     return out
 
 
-SWIM_TYPES = ("lap_swimming", "open_water_swimming", "swimming")
-
-
 def adjusted_active(day: str, garmin_active: float) -> dict:
     """Garmin's daily active calories, used as-is. Workouts sometimes reach Garmin before the watch's
     daily totals do, so never report less active burn than the day's synced workouts."""
@@ -228,7 +237,7 @@ def day_training(day: str) -> dict:
         "source": "planned",
         "minutes": sum(w["duration_min"] or 0 for w in plan),
         "tss": sum(w["target_tss"] or 0 for w in plan),
-        "kcal": sum((w["duration_min"] or 0) / 60 * SPORT_KCAL_PER_HR.get(w["sport"], 400) for w in plan) or 0,
+        "kcal": sum((w["duration_min"] or 0) / 60 * sport_kcal_per_hr(w["sport"]) for w in plan) or 0,
         "sessions": [{"sport": w["sport"], "minutes": w["duration_min"] or 0} for w in plan],
         "longest_min": max([w["duration_min"] or 0 for w in plan] or [0]),
     }
@@ -319,15 +328,22 @@ def nutrition_targets(day: str, formula_only: bool = False) -> dict:
     if o:
         t["formula"] = {k: t[k] for k in ("kcal", "carbs_g", "protein_g", "fat_g")}
         # Coach intent = "burn + offset". Never below projected burn (which already includes any deliberate deficit goal).
-        offset = o["kcal_offset"] if o["kcal_offset"] is not None else (o["kcal"] - t["burn_target"])
-        offset = max(0.0, offset)
-        carbs, protein = float(o["carbs_g"]), float(o["protein_g"])
-        fat_min = goals()["fat_min_g_per_kg"] * t["weight_kg"]
-        fat = max(fat_min, (t["burn_target"] + offset - 4 * (carbs + protein)) / 9)
+        raw_offset = o["kcal_offset"] if o["kcal_offset"] is not None else (o["kcal"] - t["burn_target"])
+        offset = max(0.0, raw_offset)
+        burn_at_set = float(o["kcal"]) - raw_offset
+        g = goals()
+        protein = float(o["protein_g"])
+        # Keep the coach's protein and fat; when the burn projection moves during the day, carbs absorb the change
+        # (they're the training fuel). Fat never drops below the floor, carbs never below a rest-day level.
+        fat = max(g["fat_min_g_per_kg"] * t["weight_kg"], float(o["fat_g"]))
+        carbs = max(g["carbs_g_per_kg"]["rest"] * t["weight_kg"], (t["burn_target"] + offset - 4 * protein - 9 * fat) / 4)
         kcal = 4 * (carbs + protein) + 9 * fat
         t.update({"kcal": round(kcal), "carbs_g": round(carbs), "protein_g": round(protein), "fat_g": round(fat)})
         t["coach_set"] = {"reason": o["reason"], "at": o["created_at"], "source": o["source"], "offset": round(offset),
-                          "projected_burn": round(t["burn_target"])}
+                          "projected_burn": round(t["burn_target"]), "burn_at_set": round(burn_at_set),
+                          "burn_change": round(t["burn_target"] - burn_at_set),
+                          "set": {"kcal": round(o["kcal"]), "carbs_g": round(o["carbs_g"]),
+                                  "protein_g": round(o["protein_g"]), "fat_g": round(o["fat_g"])}}
         t["day_type"] = t["day_type"] + " · set by coach"
         if t["weight_kg"]:
             t["carbs_g_per_lb"] = round(t["carbs_g"] / (t["weight_kg"] * LB_PER_KG), 2)
@@ -370,7 +386,7 @@ def _formula_targets(day: str) -> dict:
         if day >= db.today():
             for pw in db.rows("SELECT sport, duration_min FROM planned_workouts WHERE date=? AND status='planned' AND sport!='rest'", (day,)):
                 # active (above-resting) burn only: resting is already counted for the whole day
-                remaining += (pw["duration_min"] or 0) / 60 * max(0, SPORT_KCAL_PER_HR.get(pw["sport"], 400) - base_bmr / 24)
+                remaining += (pw["duration_min"] or 0) / 60 * max(0, sport_kcal_per_hr(pw["sport"]) - base_bmr / 24)
         live = day == db.today()
         rest_of_day = 0.0
         if live:  # everyday movement you haven't done yet today (from your last 14 days)

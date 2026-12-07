@@ -10,7 +10,7 @@ A personal training, nutrition and recovery app for Ironman preparation. It runs
 
 ![Nutrition: calories and macros against training-based targets](docs/screenshots/nutrition.png)
 
-*Screenshots use generated demo data, not a real athlete's data.*
+*Screenshots use made-up sample data, not a real athlete's data.*
 
 - **Garmin Connect**, through Garmin's official Personal API key: activities, HRV, resting HR, sleep, body battery, stress, steps and weight sync automatically.
 - **Cronometer**: daily macros, micronutrients and individual foods come in from CSV exports (the Downloads folder is watched), with optional automatic download.
@@ -68,9 +68,7 @@ Then edit `.env`:
    .venv/bin/python -m trainer.cli backfill --days 120
    ```
 
-Garmin emails you about a week before the key expires. When it does, create a new key and run `garmin-key` again. The Personal API doesn't provide **training readiness**, so that field stays empty; everything else syncs. Garmin hasn't documented the exact response fields, so if any number shows up blank, run `.venv/bin/python -m trainer.cli garmin-check`. It prints the structure of each response without your actual data, so it's safe to share for fixing the mapping.
-
-**Fallback: email and password.** `python -m trainer.cli garmin-login` uses the unofficial login method instead. Only the session tokens are saved. It's used only when no Personal API key is saved.
+Garmin emails you about a week before the key expires. When it does, create a new key and run `garmin-key` again. The Personal API doesn't provide **training readiness**, so that field stays empty; everything else syncs.
 
 ### 2. Cronometer
 
@@ -115,18 +113,6 @@ This starts the app at login and keeps it running. Jobs missed while the Mac was
 
 To open the dashboard from your phone on home Wi-Fi, set `DASHBOARD_PASSWORD` in `.env`, then run `scripts/install_launchd.sh --lan`. Open `http://<your-mac's-name>.local:8000` with username `athlete`, and set `DASHBOARD_URL` to that address so notifications link to it.
 
-## Try it with demo data first
-
-```bash
-.venv/bin/python -m trainer.cli demo
-```
-
-This loads 120 days of made-up training, wellness and nutrition data. Remove it before connecting real accounts:
-
-```bash
-.venv/bin/python -m trainer.cli clear-demo
-```
-
 ## Commands
 
 `python -m trainer.cli <command>`:
@@ -137,7 +123,6 @@ This loads 120 days of made-up training, wellness and nutrition data. Remove it 
 | `sync --days 3` | Garmin sync plus Cronometer CSV import |
 | `plan --days 14 --instructions "..."` | Build or rebuild the plan |
 | `morning --send` / `evening --send` | Write a report now and push it |
-| `test-push` | Check that ntfy works |
 | `import file.csv` | Import a Cronometer export |
 
 ## How the numbers work

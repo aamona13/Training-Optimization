@@ -162,5 +162,3 @@ def today() -> str:
     return date.today().isoformat()
 
 
-def now_iso() -> str:
-    return datetime.now().isoformat(timespec="seconds")

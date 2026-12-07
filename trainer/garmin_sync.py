@@ -1,14 +1,8 @@
-"""Pull activities and daily wellness from Garmin Connect.
-
-Uses the unofficial `garminconnect` library. Credentials are entered once via
-`python -m trainer.cli garmin-login`; after that only the saved session tokens
-in data/garmin_tokens are used, so your password is never stored.
-"""
+"""Pull activities and daily wellness from the official Garmin Personal API."""
 import json
 from datetime import date, timedelta
 
 from . import db, metrics
-from .config import GARMIN_TOKENS
 
 
 def sport_of(type_key: str) -> str:
@@ -24,31 +18,6 @@ def sport_of(type_key: str) -> str:
     if "multi" in t or "triathlon" in t:
         return "brick"
     return "other"
-
-
-def client():
-    from garminconnect import Garmin
-
-    if not GARMIN_TOKENS.exists():
-        raise RuntimeError("Garmin not connected. Run: python -m trainer.cli garmin-login")
-    g = Garmin()
-    g.login(str(GARMIN_TOKENS))
-    return g
-
-
-def interactive_login(email: str, password: str):
-    from garminconnect import Garmin
-
-    g = Garmin(email, password, prompt_mfa=lambda: input("Garmin MFA code: ").strip())
-    g.login(str(GARMIN_TOKENS))
-    return g
-
-
-def _safe(fn, *a):
-    try:
-        return fn(*a)
-    except Exception:
-        return None
 
 
 def _g(d, *path):
@@ -87,45 +56,6 @@ def upsert_activity(a: dict, profile: dict):
         tuple(row.values()),
     )
 
-
-def sync_wellness_day(g, d: str):
-    s = _safe(g.get_user_summary, d) or {}
-    sleep = _safe(g.get_sleep_data, d) or {}
-    hrv = _safe(g.get_hrv_data, d) or {}
-    tr = _safe(g.get_training_readiness, d) or []
-    sleep_s = _g(sleep, "dailySleepDTO", "sleepTimeSeconds")
-    row = {
-        "date": d,
-        "resting_hr": s.get("restingHeartRate"),
-        "hrv": _g(hrv, "hrvSummary", "lastNightAvg"),
-        "hrv_status": _g(hrv, "hrvSummary", "status"),
-        "sleep_hours": round(sleep_s / 3600, 2) if sleep_s else None,
-        "sleep_score": _g(sleep, "dailySleepDTO", "sleepScores", "overall", "value"),
-        "body_battery_high": s.get("bodyBatteryHighestValue"),
-        "body_battery_low": s.get("bodyBatteryLowestValue"),
-        "stress_avg": s.get("averageStressLevel"),
-        "steps": s.get("totalSteps"),
-        "readiness": _g(tr, 0, "score") if isinstance(tr, list) else _g(tr, "score"),
-        "active_kcal": s.get("activeKilocalories"),
-        "total_kcal": s.get("totalKilocalories"),
-    }
-    existing = db.one("SELECT weight_kg FROM wellness WHERE date=?", (d,))
-    row["weight_kg"] = existing["weight_kg"] if existing else None
-    row["raw"] = json.dumps({"summary": s, "hrv": _g(hrv, "hrvSummary")})
-    cols = ",".join(row)
-    db.execute(f"INSERT OR REPLACE INTO wellness({cols}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
-
-
-def sync_weight(g, start: str, end: str):
-    bc = _safe(g.get_body_composition, start, end) or {}
-    for w in bc.get("dateWeightList") or []:
-        d = w.get("calendarDate")
-        kg = (w.get("weight") or 0) / 1000
-        if d and kg:
-            db.execute("INSERT INTO wellness(date, weight_kg) VALUES (?,?) ON CONFLICT(date) DO UPDATE SET weight_kg=excluded.weight_kg", (d, round(kg, 2)))
-
-
-# ------------------------------------------------------------ Personal API (official)
 
 DATE_KEYS = ("calendarDate", "summaryDate", "date", "startDate", "statisticsStartDate")
 
@@ -167,16 +97,6 @@ def _num(v):
         return float(v) if v is not None else None
     except (TypeError, ValueError):
         return None
-
-
-def _body_battery_range(item: dict):
-    vals = []
-    for pair in item.get("bodyBatteryValuesArray") or []:
-        if isinstance(pair, list) and len(pair) >= 2 and isinstance(pair[-1], (int, float)):
-            vals.append(pair[-1] if len(pair) == 2 else pair[2] if isinstance(pair[2], (int, float)) else pair[1])
-    hi = _num(_find(item, "bodyBatteryHighestValue", "highestValue", "maxBodyBattery")) or (max(vals) if vals else None)
-    lo = _num(_find(item, "bodyBatteryLowestValue", "lowestValue", "minBodyBattery")) or (min(vals) if vals else None)
-    return hi, lo
 
 
 def _path(d, *keys):
@@ -271,67 +191,18 @@ def sync_personal(days: int) -> str:
     return msg
 
 
-def check_personal(day: str | None = None) -> dict:
-    """Shapes (keys only, no values) of each Personal API response, to verify field mapping."""
-    from .garmin_personal import PersonalClient
-
-    g = PersonalClient()
-    day = day or (date.today() - timedelta(days=1)).isoformat()
-
-    def shape(o, depth=0):
-        if isinstance(o, dict):
-            return {k: shape(v, depth + 1) for k, v in list(o.items())[:40]} if depth < 3 else "{...}"
-        if isinstance(o, list):
-            return [shape(o[0], depth + 1), f"({len(o)} items)"] if o else []
-        return type(o).__name__
-
-    out = {}
-    for name, fn in [("activities", lambda: g.activities(day, day)), ("daily_summaries", lambda: g.daily_summaries(day, day)),
-                     ("body_battery", lambda: g.body_battery(day, day)), ("heart_rate", lambda: g.heart_rate(day)),
-                     ("sleep", lambda: g.sleep(day)), ("hrv", lambda: g.hrv(day)), ("weight", lambda: g.weight(day, day)),
-                     ("stress", lambda: g.stress(day, day)), ("steps", lambda: g.steps(day, day))]:
-        try:
-            out[name] = shape(fn())
-        except Exception as e:
-            out[name] = f"ERROR {type(e).__name__}: {e}"
-    return out
-
-
 def connected() -> bool:
     from .garmin_personal import has_key
 
-    return has_key() or GARMIN_TOKENS.exists()
+    return has_key()
 
 
 def sync(days: int = 3) -> str:
-    """Sync the last `days` days (use a larger number for the first backfill).
-
-    Uses the official Personal API key when one is saved, otherwise the unofficial login tokens."""
-    from .garmin_personal import has_key
-
-    if has_key():
-        try:
-            msg = sync_personal(days)
-            if "errors:" not in msg:
-                db.log_sync("garmin", "ok", msg)
-            return msg
-        except Exception as e:
-            db.log_sync("garmin", "error", f"{type(e).__name__}: {e}")
-            raise
-    profile = db.get_profile()
+    """Sync the last `days` days (use a larger number for the first backfill)."""
     try:
-        g = client()
-        end = date.today()
-        start = end - timedelta(days=days - 1)
-        acts = g.get_activities_by_date(start.isoformat(), end.isoformat()) or []
-        for a in acts:
-            upsert_activity(a, profile)
-        for i in range(days):
-            sync_wellness_day(g, (start + timedelta(days=i)).isoformat())
-        sync_weight(g, start.isoformat(), end.isoformat())
-        metrics.match_plan_to_activities(start.isoformat(), end.isoformat())
-        msg = f"{len(acts)} activities, {days} days of wellness"
-        db.log_sync("garmin", "ok", msg)
+        msg = sync_personal(days)
+        if "errors:" not in msg:
+            db.log_sync("garmin", "ok", msg)
         return msg
     except Exception as e:
         db.log_sync("garmin", "error", f"{type(e).__name__}: {e}")

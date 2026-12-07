@@ -39,10 +39,7 @@ def main(argv=None):
     s = sub.add_parser("serve", help="run the dashboard + scheduler")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
-    sub.add_parser("garmin-key", help="save your Garmin Personal API key in the macOS Keychain (recommended)")
-    s = sub.add_parser("garmin-check", help="show the shape of each Garmin Personal API response (no values)")
-    s.add_argument("--date")
-    sub.add_parser("garmin-login", help="fallback: log in with email/password (unofficial) and save session tokens")
+    sub.add_parser("garmin-key", help="save your Garmin Personal API key in the macOS Keychain")
     sub.add_parser("cronometer-login", help="save Cronometer login in the macOS Keychain for auto-sync")
     s = sub.add_parser("sync", help="sync Garmin + import Cronometer CSVs")
     s.add_argument("--days", type=int, default=3)
@@ -50,7 +47,6 @@ def main(argv=None):
     s.add_argument("--days", type=int, default=120)
     s = sub.add_parser("import", help="import Cronometer CSV file(s)")
     s.add_argument("files", nargs="+")
-    sub.add_parser("cronometer-sync", help="download today's+yesterday's Cronometer data automatically")
     s = sub.add_parser("plan", help="generate the training plan")
     s.add_argument("--days", type=int, default=14)
     s.add_argument("--start")
@@ -59,9 +55,6 @@ def main(argv=None):
     s.add_argument("--send", action="store_true")
     s = sub.add_parser("evening", help="write today's evening summary")
     s.add_argument("--send", action="store_true")
-    sub.add_parser("test-push", help="send a test push notification")
-    sub.add_parser("demo", help="load 120 days of fake data to try the dashboard")
-    sub.add_parser("clear-demo", help="remove the fake demo data")
     a = ap.parse_args(argv)
     db.init()
 
@@ -79,17 +72,6 @@ def main(argv=None):
         garmin_personal.save_key(key)
         garmin_personal.PersonalClient().token()
         print("Key saved in Keychain and accepted by Garmin. Now run: python -m trainer.cli backfill")
-    elif a.cmd == "garmin-check":
-        from . import garmin_sync
-
-        print(json.dumps(garmin_sync.check_personal(a.date), indent=1))
-    elif a.cmd == "garmin-login":
-        from . import garmin_sync
-
-        email = input("Garmin email: ").strip()
-        pw = getpass.getpass("Garmin password (not stored): ")
-        garmin_sync.interactive_login(email, pw)
-        print("Garmin connected. Tokens saved in data/garmin_tokens. Now run: python -m trainer.cli backfill")
     elif a.cmd == "cronometer-login":
         from . import cronometer
 
@@ -114,10 +96,6 @@ def main(argv=None):
                 print(f, mynetdiary.import_xls(path=f))
             else:
                 print(f, cronometer.import_csv_text(open(f, encoding="utf-8", errors="replace").read()))
-    elif a.cmd == "cronometer-sync":
-        from . import cronometer
-
-        print(cronometer.auto_sync(2))
     elif a.cmd == "plan":
         from . import coach
 
@@ -129,18 +107,6 @@ def main(argv=None):
         print(r["content"], "\n\nPUSH:", r["push_text"])
         if a.send:
             print("sent" if notify.send_report(db.today(), a.cmd) else "send failed (check NTFY_TOPIC)")
-    elif a.cmd == "test-push":
-        from . import notify
-
-        print("sent" if notify.send("Ironman Trainer", "Test notification - push is working.") else "failed - check NTFY_TOPIC in .env")
-    elif a.cmd == "demo":
-        from . import demo
-
-        demo.load()
-    elif a.cmd == "clear-demo":
-        from . import demo
-
-        demo.clear()
 
 
 if __name__ == "__main__":

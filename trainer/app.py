@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import activity, coach, cronometer, db, garmin_personal, garmin_sync, jobs, metrics, notify, plan_view
-from .config import GARMIN_TOKENS, env, has_claude, ntfy_topic
+from .config import env, has_claude, ntfy_topic
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Ironman Trainer")
@@ -43,7 +43,7 @@ async def db_error(request: Request, exc: sqlite3.OperationalError):
 
 @app.on_event("startup")
 def _startup():
-    # TRAINER_DISABLE_JOBS=1: no syncing or scheduled reports (used for demo/screenshot copies)
+    # TRAINER_DISABLE_JOBS=1: no syncing or scheduled reports (used for screenshot copies)
     app.state.scheduler = None if env("TRAINER_DISABLE_JOBS") else jobs.start()
 
 
@@ -62,10 +62,9 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.get("/api/status")
 def status():
     return {
-        "claude": has_claude(), "ntfy": bool(ntfy_topic()), "garmin": garmin_sync.connected(), "garmin_mode": "Personal API key" if garmin_personal.has_key() else ("unofficial login" if GARMIN_TOKENS.exists() else None),
+        "claude": has_claude(), "ntfy": bool(ntfy_topic()), "garmin": garmin_sync.connected(), "garmin_mode": "Personal API key" if garmin_personal.has_key() else None,
         "cronometer_auto": cronometer.has_credentials(), "watch_dir": str(cronometer.watch_dir()),
         "last_syncs": db.rows("SELECT * FROM sync_log ORDER BY id DESC LIMIT 15"),
-        "demo": bool(db.one("SELECT 1 AS x FROM activities WHERE source='demo' LIMIT 1")),
     }
 
 
